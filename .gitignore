@@ -1,0 +1,5 @@
+# The exported model is derived from patient images: never commit it.
+model/*
+!model/README.md
+*.onnx
+.DS_Store
