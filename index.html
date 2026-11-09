@@ -1,0 +1,234 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FAF Gene Assistant</title>
+<link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+<header class="top">
+  <div class="brand">
+    <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="16" cy="16" r="5.5" fill="currentColor"/></svg>
+    <div><b>FAF Gene Assistant</b><span>Research prototype</span></div>
+  </div>
+  <nav role="tablist" aria-label="Sections">
+    <button role="tab" data-view="analyse" aria-selected="true">Analyse</button>
+    <button role="tab" data-view="history" aria-selected="false">History <span class="count" id="histCount"></span></button>
+    <button role="tab" data-view="performance" aria-selected="false">Performance</button>
+    <button role="tab" data-view="model" aria-selected="false">Model</button>
+    <button role="tab" data-view="help" aria-selected="false">Help</button>
+  </nav>
+  <div class="spacer"></div>
+  <button class="pill" id="modelPill" data-goto="model"><span class="dot"></span><span id="modelPillText">No model loaded</span></button>
+</header>
+
+<!-- LOAD MODEL -->
+<section class="view" id="view-load" hidden>
+  <div class="load-card">
+    <h1>Load the model</h1>
+    <p class="lead">The model runs entirely on this computer. Choose the model folder you received (it contains <code>model.onnx</code>, <code>meta.json</code> and <code>selftest.json</code>).</p>
+    <label class="drop" id="modelDrop" tabindex="0">
+      <input type="file" id="modelFolder" webkitdirectory directory multiple hidden>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" fill="none" stroke="currentColor" stroke-width="1.6"/></svg>
+      <b>Choose the model folder</b>
+      <span>or drop the folder here</span>
+    </label>
+    <label class="check"><input type="checkbox" id="rememberModel" checked> Keep the model on this computer, so it loads automatically next time</label>
+    <div class="progress" id="loadProgress" hidden><div class="bar"><span></span></div><p></p></div>
+    <p class="fineprint">Research use only. Not a medical device: it does not replace clinical judgement or genetic testing.</p>
+  </div>
+</section>
+
+<!-- ANALYSE -->
+<section class="view" id="view-analyse" hidden>
+  <div class="analyse">
+    <aside class="session">
+      <div class="session-head">
+        <h2>This session</h2>
+        <label class="btn small primary"><input type="file" id="addImages" accept="image/*,.tif,.tiff" multiple hidden>Add images</label>
+      </div>
+      <ul id="sessionList" class="session-list"></ul>
+      <p class="hint" id="sessionHint">Images you analyse appear here. Every result is also saved in History.</p>
+    </aside>
+
+    <div class="stage-wrap">
+      <div class="dropzone" id="dropzone">
+        <svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="17" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="24" cy="24" r="6" fill="currentColor" opacity=".35"/><path d="M24 4v6M24 38v6M4 24h6M38 24h6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        <h2>Drop FAF images here</h2>
+        <p>or <label class="link"><input type="file" id="pickImages" accept="image/*,.tif,.tiff" multiple hidden>choose files</label>. Several at once is fine; they are analysed one after another.</p>
+        <p class="hint">JPEG and PNG work in every browser. TIFF only opens in Safari.</p>
+      </div>
+      <div class="stage" id="stage" hidden>
+        <div class="stage-bar">
+          <div class="seg" id="viewMode">
+            <button data-v="overlay" aria-pressed="true">Map on image</button>
+            <button data-v="side" aria-pressed="false">Side by side</button>
+            <button data-v="image" aria-pressed="false">Image only</button>
+          </div>
+          <label class="opacity">Map opacity <input type="range" id="opacity" min="0" max="100" value="45"></label>
+          <span class="evid" id="evidLabel"></span>
+        </div>
+        <div class="canvases" id="canvases">
+          <figure class="pane" id="paneOrig"><canvas id="cOrig"></canvas><figcaption>Original</figcaption></figure>
+          <figure class="pane" id="paneMap"><canvas id="cBase"></canvas><figcaption id="mapCaption"></figcaption></figure>
+        </div>
+        <div class="legend"><span>Low</span><i></i><span>High evidence for the selected gene</span></div>
+      </div>
+    </div>
+
+    <aside class="result" id="result" hidden>
+      <div class="result-head">
+        <h2 id="rTitle"></h2>
+        <p id="rSub"></p>
+        <input type="text" id="caseRef" placeholder="Case reference (optional)" aria-label="Case reference">
+      </div>
+      <div class="decision" id="decision"></div>
+      <div class="block">
+        <div class="block-head"><h3>Confidence level</h3><span class="hint">applies to every result</span></div>
+        <div class="seg full" id="threshold">
+          <button data-v="0">Accept all</button><button data-v="0.3">30%</button><button data-v="0.5">50%</button><button data-v="0.7">70%</button><button data-v="0.9">90%</button>
+        </div>
+        <p class="expect" id="expect"></p>
+      </div>
+      <div class="block">
+        <div class="block-head"><h3>Top 5 genes</h3><span class="hint">click a gene to see its map</span></div>
+        <ol class="top5" id="top5"></ol>
+      </div>
+      <div class="block" id="notesBlock">
+        <h3>Notes on this prediction</h3>
+        <ul class="notes" id="autoNotes"></ul>
+      </div>
+      <div class="block review">
+        <div class="block-head"><h3>Your review</h3><span class="saved" id="savedFlag"></span></div>
+        <div class="review-btns">
+          <button class="btn ok" id="btnRight">Model is right</button>
+          <button class="btn bad" id="btnWrong">Model is wrong</button>
+        </div>
+        <div class="truth" id="truthBox" hidden>
+          <label for="trueGene">True gene</label>
+          <select id="trueGene"></select>
+        </div>
+        <textarea id="reviewNote" placeholder="Notes (what you see, why you agree or disagree)"></textarea>
+      </div>
+      <details class="block details">
+        <summary>Technical details</summary>
+        <dl id="techDetails"></dl>
+      </details>
+    </aside>
+  </div>
+</section>
+
+<!-- HISTORY -->
+<section class="view page" id="view-history" hidden>
+  <div class="page-head">
+    <div><h1>History</h1><p class="lead">Every image analysed on this computer, with the model's answer and your review.</p></div>
+    <div class="actions">
+      <button class="btn" id="exportCsv">Export CSV</button>
+      <button class="btn" id="exportBackup">Back up</button>
+      <label class="btn"><input type="file" id="importBackup" accept=".json" hidden>Restore backup</label>
+    </div>
+  </div>
+  <div class="filters">
+    <input type="search" id="hSearch" placeholder="Search file name or case reference">
+    <select id="hReview"><option value="">All reviews</option><option value="unreviewed">Not reviewed</option><option value="confirmed">Model right</option><option value="corrected">Model wrong</option></select>
+    <select id="hDecision"><option value="">All decisions</option><option value="accept">Above confidence level</option><option value="refer">Referred (below level)</option><option value="other">Possibly other gene</option></select>
+    <select id="hGene"><option value="">Any suggested gene</option></select>
+    <select id="hSort"><option value="new">Newest first</option><option value="old">Oldest first</option><option value="conf">Most confident first</option><option value="lowconf">Least confident first</option></select>
+  </div>
+  <div class="table-wrap">
+    <table class="history" id="hTable">
+      <thead><tr><th></th><th>Analysed</th><th>File</th><th>Top suggestion</th><th>Decision</th><th>Review</th><th></th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="empty" id="hEmpty" hidden>No analyses yet. Results appear here as soon as an image is analysed.</div>
+  </div>
+  <div class="page-foot"><span id="hSummary"></span><button class="btn subtle danger" id="clearHistory">Delete all history</button></div>
+</section>
+
+<!-- PERFORMANCE -->
+<section class="view page" id="view-performance" hidden>
+  <div class="page-head">
+    <div><h1>Performance on your cases</h1><p class="lead">Computed from the images you reviewed, where the true gene is one of the 22. It grows as you review more cases.</p></div>
+  </div>
+  <div class="empty big" id="pEmpty">No reviewed cases yet. Use "Model is right" or "Model is wrong" on a result to start building this page.</div>
+  <div id="pBody" hidden>
+    <div class="kpis" id="kpis"></div>
+    <div class="grid2">
+      <section class="card">
+        <h2>Accuracy at each confidence level</h2>
+        <p class="lead small">Accepting only answers above the level raises accuracy and refers more images.</p>
+        <div id="pChart"></div>
+      </section>
+      <section class="card">
+        <h2>By confidence level</h2>
+        <div id="pTable"></div>
+        <p class="hint" id="pValNote"></p>
+      </section>
+    </div>
+    <section class="card">
+      <h2>By true gene</h2>
+      <div id="pGenes"></div>
+    </section>
+  </div>
+</section>
+
+<!-- MODEL -->
+<section class="view page" id="view-model" hidden>
+  <div class="page-head">
+    <div><h1>Model</h1><p class="lead" id="mLead"></p></div>
+    <div class="actions">
+      <button class="btn" id="changeModel">Load another model</button>
+      <button class="btn subtle danger" id="forgetModel">Remove stored model</button>
+    </div>
+  </div>
+  <div class="grid2">
+    <section class="card"><h2>Overview</h2><dl class="facts" id="mFacts"></dl></section>
+    <section class="card"><h2>Checks</h2><ul class="checks" id="mChecks"></ul></section>
+  </div>
+  <section class="card">
+    <h2>What to expect</h2>
+    <p class="lead small">Results on the validation images the model was tuned on (not seen in training). Probabilities are calibrated, so a 70% answer is right about 70% of the time.</p>
+    <div id="mExpect"></div>
+  </section>
+  <section class="card">
+    <h2>Intended use and limits</h2>
+    <ul class="plain">
+      <li>Research prototype for retinitis pigmentosa: suggests which of 22 genes is most likely from one fundus autofluorescence image.</li>
+      <li>Trained and tested on <b id="mCamera"></b> images from one hospital. Other cameras or centres may give less reliable results.</li>
+      <li>Shows the five most likely genes. It cannot name genes outside the 22 it was trained on.</li>
+      <li id="mOther"></li>
+      <li>Not a medical device. Genetic testing remains the reference.</li>
+    </ul>
+  </section>
+</section>
+
+<!-- HELP -->
+<section class="view page prose" id="view-help" hidden>
+  <h1>How to use</h1>
+  <ol>
+    <li><b>Add images</b> in Analyse: drop them anywhere or choose files. Several can be added at once.</li>
+    <li><b>Read the result</b>: the top suggestion, the five most likely genes with their probabilities, and notes on anything worth checking.</li>
+    <li><b>Choose a confidence level</b>: answers below it are marked "refer for genetic testing". The level applies to all results and is remembered.</li>
+    <li><b>Look at the map</b>: red and yellow show the regions that most supported the selected gene. Click another gene in the list to see its map.</li>
+    <li><b>Review</b>: mark the answer right or wrong, choose the true gene when known, and add notes. Reviews feed the Performance page.</li>
+  </ol>
+  <h2>Reading the probabilities</h2>
+  <p>Probabilities are calibrated on validation images: among answers given with 70% confidence, about 70% were correct. The five suggestions are shown even below your confidence level, for reference.</p>
+  <h2>Reading the map</h2>
+  <p>The map shows where the model found evidence for the selected gene. It shows where the model looked, not what it saw: two genes can have similar maps when the model reads the same region differently.</p>
+  <h2>Where your data is</h2>
+  <p>Everything stays on this computer, in this browser: images are never uploaded. History is kept until you delete it. Clearing the browser's data, or using another browser or a private window, starts with an empty history, so use <b>Back up</b> regularly.</p>
+  <h2>Keyboard</h2>
+  <p>Left and right arrows move between images of the session. Keys 1 to 5 show the map of that gene.</p>
+</section>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+
+<script src="vendor/ort.webgpu.min.js"></script>
+<script src="vendor/ort-wasm-binary.js"></script>
+<script src="js/preprocess.js"></script>
+<script src="js/store.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
