@@ -104,8 +104,15 @@
       logits.push(Array.from(out.logits.data.subarray(f * K, (f + 1) * K)));
       sims.push(Array.from(out.sims.data.subarray(f * K, (f + 1) * K)));
     }
+    // nearest training images per fold, sorted (models exported with the kNN 'other gene' output)
+    let knn = null;
+    if (out.knn) {
+      const [, Kn] = out.knn.dims;
+      knn = [];
+      for (let f = 0; f < F; f++) knn.push(Array.from(out.knn.data.subarray(f * Kn, (f + 1) * Kn)));
+    }
     const [, h, w] = out.cam.dims;
-    return { logits, sims, cam: out.cam.data, camH: h, camW: w, ms };
+    return { logits, sims, knn, cam: out.cam.data, camH: h, camW: w, ms };
   }
 
   function ensembleProbs(logits, T) {
@@ -336,10 +343,18 @@
       const { results, ms } = await runAll(img.rgba, img.w, img.h);
       const T = M.meta.temperature || 1;
       const probs = combine(results, T);
-      let otherScore = 0;
+      let otherScore = 0;                                   // centroid score (older models; kept for comparison)
       for (const r of results) {
         const maxSims = r.sims.map(s => Math.max(...s));
         otherScore += r.weight * (1 - maxSims.reduce((a, b) => a + b, 0) / maxSims.length);
+      }
+      // kNN: similarities to the nearest training images, averaged over folds and parts (position by position).
+      // Stored whole, so the 'other gene' score can use any k chosen later.
+      let knnTop = null;
+      if (results.every(r => r.knn)) {
+        const Kn = Math.min(...results.map(r => r.knn[0].length));
+        knnTop = new Array(Kn).fill(0);
+        for (const r of results) for (const row of r.knn) for (let j = 0; j < Kn; j++) knnTop[j] += r.weight * row[j] / r.knn.length;
       }
       const cams = results.map(r => {
         const cam = new Uint8Array(r.cam.length);
@@ -349,7 +364,7 @@
       const rec = {
         id: uid(), createdAt: Date.now(), fileName: entry.file.name, caseRef: "",
         width: img.w, height: img.h, probs, top5: topK(probs).map(x => x[0]),
-        otherScore, cams,
+        otherScore, knnTop, cams,
         model: { name: M.meta.name, created: M.meta.created, backend: M.backend, temperature: T },
         timing: { modelMs: Math.round(ms), totalMs: 0 },
         review: { status: null, trueGene: null, note: "", at: null },
@@ -435,9 +450,24 @@
   const opacity = () => Settings.get("opacity", 45) / 100;
   const threshold = () => Settings.get("threshold", 0.5);
 
-  function decisionOf(rec, thr = threshold()) {
+  // 'Other gene' score as set in meta.json: kNN (1 - mean similarity to the k nearest training images)
+  // when the record has it, otherwise the centroid score
+  function otherScoreOf(rec) {
+    const og = (M.meta && M.meta.other_gene) || {};
+    if (og.method === "knn" && rec.knnTop) {
+      const k = Math.max(1, Math.min(og.k || 5, rec.knnTop.length));
+      return 1 - rec.knnTop.slice(0, k).reduce((a, b) => a + b, 0) / k;
+    }
+    return rec.otherScore;
+  }
+  function isOther(rec) {
     const og = M.meta && M.meta.other_gene;
-    if (og && og.enabled && og.threshold != null && rec.otherScore > og.threshold) return "other";
+    const usable = og && (og.method !== "knn" || rec.knnTop);   // a kNN threshold does not apply to older records
+    return !!(usable && og.enabled && og.threshold != null && otherScoreOf(rec) > og.threshold);
+  }
+
+  function decisionOf(rec, thr = threshold()) {
+    if (isOther(rec)) return "other";
     return rec.probs[rec.top5[0]] >= thr ? "accept" : "refer";
   }
 
@@ -492,6 +522,12 @@
   // one decimal when a whole percentage would look equal to the chosen level
   const pctVs = (p, thr) => (thr > 0 && Math.round(p * 100) === Math.round(thr * 100)) ? pct(p, 1) : pct(p);
 
+  // Reference results: the test images (full model, as in this app) when the export has them, else validation
+  function expected(meta) {
+    if (meta.test && meta.test.coverage) return { coverage: meta.test.coverage, label: "test images", images: meta.test.images, kind: "test" };
+    return { coverage: (meta.validation && meta.validation.coverage) || [], label: "validation images", images: meta.validation && meta.validation.images, kind: "validation" };
+  }
+
   function renderResult() {
     const rec = current, meta = M.meta, G = meta.classes;
     const p1 = rec.probs[rec.top5[0]], thr = threshold(), dec = decisionOf(rec, thr);
@@ -515,9 +551,10 @@
         <div class="sub">Consider full genetic testing. Closest of the 22: <b>${esc(top)}</b> (${pct(p1)}).</div>`;
     }
 
-    const row = (meta.validation && meta.validation.coverage || []).find(r => Math.abs(r.threshold - thr) < 1e-6);
-    $("#expect").textContent = row
-      ? `On validation images at this level, ${pct(row.share)} were answered; the right gene was first in ${pct(row.top1)} and in the top 5 in ${pct(row.top5)}.`
+    const ref = expected(meta);
+    const row = ref.coverage.find(r => Math.abs(r.threshold - thr) < 1e-6);
+    $("#expect").textContent = row && row.top1 != null
+      ? `On ${ref.label} at this level, ${pct(row.share)} were answered; the right gene was first in ${pct(row.top1)} and in the top 5 in ${pct(row.top5)}.`
       : "";
 
     const truth = rec.review && typeof rec.review.trueGene === "number" ? rec.review.trueGene : null;
@@ -547,7 +584,7 @@
       <dt>Model</dt><dd>${esc(rec.model.name)} (${esc(rec.model.created)})</dd>
       <dt>Runs on</dt><dd>${esc(rec.model.backend)}</dd>
       <dt>Time</dt><dd class="num">${rec.timing.modelMs} ms model, ${rec.timing.totalMs} ms in total</dd>
-      <dt>Other-gene score</dt><dd class="num">${rec.otherScore.toFixed(3)} ${og.enabled ? `(threshold ${og.threshold})` : "(not yet validated, not used)"}</dd>
+      <dt>Other-gene score</dt><dd class="num">${otherScoreOf(rec).toFixed(4)} ${og.method === "knn" && rec.knnTop ? `(k = ${og.k || 5} nearest)` : "(gene means)"} ${og.enabled ? `threshold ${(+og.threshold).toFixed(4)}` : "· not yet validated, not used"}</dd>
       <dt>Calibration</dt><dd class="num">temperature ${rec.model.temperature}</dd>`;
   }
 
@@ -564,7 +601,7 @@
     const ush = G.indexOf("USH2A"), ushs = G.indexOf("USH2A (syn.)");
     if (rec.top5.includes(ush) && rec.top5.includes(ushs)) n.push(["info", "USH2A appears as both syndromic and non-syndromic: FAF cannot tell these apart; a hearing assessment decides."]);
     const og = M.meta.other_gene;
-    if (og && og.enabled && rec.otherScore > og.threshold) n.push(["violet", "The image looks unlike the training images of all 22 genes: the gene may be outside this list."]);
+    if (isOther(rec)) n.push(["violet", "The image looks unlike the training images of all 22 genes: the gene may be outside this list."]);
     return n;
   }
 
@@ -739,7 +776,7 @@
       const rv = r.review || {};
       const t = typeof rv.trueGene === "number" ? G[rv.trueGene] : rv.trueGene || "";
       return [new Date(r.createdAt).toISOString(), r.fileName, r.caseRef, r.model.name,
-        ...r.top5.flatMap(k => [G[k], r.probs[k].toFixed(4)]), threshold(), decisionOf(r), r.otherScore.toFixed(4),
+        ...r.top5.flatMap(k => [G[k], r.probs[k].toFixed(4)]), threshold(), decisionOf(r), otherScoreOf(r).toFixed(4),
         rv.status || "not reviewed", t, rv.note || ""];
     });
     const csv = [head, ...rows].map(r => r.map(v => `"${String(v ?? "").replace(/"/g, '""')}"`).join(",")).join("\r\n");
@@ -805,11 +842,11 @@
     }
     $("#pChart").innerHTML = lineChart(levels);
     const std = [0, 0.3, 0.5, 0.7, 0.9].map(t => levels.find(l => Math.abs(l.t - t) < 1e-6));
-    const val = (M.meta.validation && M.meta.validation.coverage) || [];
-    $("#pTable").innerHTML = `<table><thead><tr><th>Level</th><th class="r">Answered</th><th class="r">Right first</th><th class="r">In top 5</th><th class="r">Validation, right first</th></tr></thead><tbody>` +
+    const ref = expected(M.meta), val = ref.coverage;
+    $("#pTable").innerHTML = `<table><thead><tr><th>Level</th><th class="r">Answered</th><th class="r">Right first</th><th class="r">In top 5</th><th class="r">${ref.kind === "test" ? "Test" : "Validation"}, right first</th></tr></thead><tbody>` +
       std.map(l => {
         const v = val.find(x => Math.abs(x.threshold - l.t) < 1e-6);
-        return `<tr><td>${l.t === 0 ? "Accept all" : pct(l.t)}</td><td class="r">${l.n} (${pct(l.share)})</td><td class="r">${pct(l.top1)}</td><td class="r">${pct(l.top5)}</td><td class="r">${v ? pct(v.top1) : "–"}</td></tr>`;
+        return `<tr><td>${l.t === 0 ? "Accept all" : pct(l.t)}</td><td class="r">${l.n} (${pct(l.share)})</td><td class="r">${pct(l.top1)}</td><td class="r">${pct(l.top5)}</td><td class="r">${v && v.top1 != null ? pct(v.top1) : "–"}</td></tr>`;
       }).join("") + `</tbody></table>`;
     $("#pValNote").textContent = known.length < 30 ? `Only ${known.length} reviewed cases: these percentages will move a lot as you review more.` : "";
 
@@ -860,7 +897,7 @@
     $("#mFacts").innerHTML = `
       <dt>Model</dt><dd>${esc(m.name)}</dd><dt>Exported</dt><dd>${esc(m.created)}</dd>
       <dt>Genes</dt><dd>${m.classes.length}</dd>${partRows}
-      <dt>Calibration</dt><dd>temperature ${m.temperature}; validation calibration error ${pct(m.calibration.val_ece_before, 1)} → ${pct(m.calibration.val_ece_after, 1)}</dd>
+      <dt>Calibration</dt><dd>${m.temperature === 1 ? "no temperature needed (the averaged networks are already calibrated)" : `temperature ${m.temperature}`}${m.test && m.test.ece != null ? `; calibration error on test ${pct(m.test.ece, 1)}` : m.calibration ? `; validation calibration error ${pct(m.calibration.val_ece_after, 1)}` : ""}</dd>
       <dt>Runs on</dt><dd>${esc(M.backend)}</dd>
       <dt>Speed</dt><dd>${avg ? Math.round(avg) + " ms per image (model only)" : "–"}; loaded in ${(M.loadMs / 1000).toFixed(1)} s</dd>`;
     const st = M.check || {};
@@ -879,10 +916,14 @@
     ];
     if (usage && usage.usage != null) items.push(["ok", "Storage", `${(usage.usage / 1e6).toFixed(0)} MB used by this app in the browser.`]);
     $("#mChecks").innerHTML = items.map(([c, t, s]) => `<li><span class="ic ${c}">${c === "ok" ? "✓" : c === "warn" ? "!" : "✕"}</span><div><b>${t}</b><small>${s}</small></div></li>`).join("");
-    const cov = (m.validation && m.validation.coverage) || [];
+    const ref = expected(m), cov = ref.coverage;
+    $("#mExpectLead").textContent = ref.kind === "test"
+      ? "Results of this exact model on test images that were never used for training or for any choice. The percentages it shows are calibrated: a 70% answer is right about 70% of the time."
+      : "Results on validation images (not seen in training). The app averages more networks, so it usually does a little better.";
+    const f = v => v == null ? "–" : pct(v);
     $("#mExpect").innerHTML = cov.length ? `<table><thead><tr><th>Confidence level</th><th class="r">Images answered</th><th class="r">Right gene first</th><th class="r">Right gene in top 5</th></tr></thead><tbody>` +
-      cov.map(r => `<tr><td>${r.threshold === 0 ? "Accept all" : pct(r.threshold)}</td><td class="r">${r.accepted} (${pct(r.share)})</td><td class="r">${pct(r.top1)}</td><td class="r">${pct(r.top5)}</td></tr>`).join("") +
-      `</tbody></table><p class="hint">${m.validation.images} validation images.</p>` : "<p class='hint'>Not available.</p>";
+      cov.map(r => `<tr><td>${r.threshold === 0 ? "Accept all" : pct(r.threshold)}</td><td class="r">${r.accepted} (${pct(r.share)})</td><td class="r">${f(r.top1)}</td><td class="r">${f(r.top5)}</td></tr>`).join("") +
+      `</tbody></table><p class="hint">${ref.images} ${ref.label}.</p>` : "<p class='hint'>Not available.</p>";
     $("#mOther").textContent = m.other_gene && m.other_gene.enabled
       ? "Flags images that look unlike all 22 genes as possibly another gene."
       : "Detection of genes outside the 22 is being developed and is not active in this version.";
