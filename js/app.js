@@ -201,6 +201,10 @@
   async function loadModel({ onnx, meta, selftest }, source) {
     setPill("busy", "Loading model…");
     const t0 = performance.now();
+    // Free the model that is loaded now (about 1 GB in memory, shared with the graphics card on most laptops)
+    // before starting another one; otherwise "Load another model" keeps both.
+    for (const old of M.parts) { try { await old.session.release(); } catch (e) { /* already released */ } }
+    M.parts = [];
     const parts = partsOf(meta), backends = [];
     for (let i = 0; i < parts.length; i++) {
       progress(0.3 + 0.4 * i / parts.length, parts.length > 1 ? `Starting model ${i + 1} of ${parts.length}…` : "Starting the model…");
