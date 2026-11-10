@@ -20,6 +20,7 @@
     <button role="tab" data-view="help" aria-selected="false">Help</button>
   </nav>
   <div class="spacer"></div>
+  <select id="variantSelect" class="variant-select" title="Model in use (switches instantly)" aria-label="Model in use" hidden></select>
   <button class="pill" id="modelPill" data-goto="model"><span class="dot"></span><span id="modelPillText">No model loaded</span></button>
 </header>
 
@@ -134,6 +135,7 @@
     <select id="hReview"><option value="">All reviews</option><option value="unreviewed">Not reviewed</option><option value="confirmed">Model right</option><option value="corrected">Model wrong</option></select>
     <select id="hDecision"><option value="">All decisions</option><option value="accept">Above confidence level</option><option value="refer">Referred (below level)</option><option value="other">Possibly other gene</option></select>
     <select id="hGene"><option value="">Any suggested gene</option></select>
+    <select id="hModel" hidden></select>
     <select id="hSort"><option value="new">Newest first</option><option value="old">Oldest first</option><option value="conf">Most confident first</option><option value="lowconf">Least confident first</option></select>
   </div>
   <div class="table-wrap">
@@ -150,7 +152,9 @@
 <section class="view page" id="view-performance" hidden>
   <div class="page-head">
     <div><h1>Performance on your cases</h1><p class="lead">Computed from the images you reviewed, where the true gene is one of the 22. It grows as you review more cases.</p></div>
+    <div class="actions"><select id="pModel" class="variant-select" aria-label="Model" hidden></select></div>
   </div>
+  <p class="hint" id="pModelNote"></p>
   <div class="empty big" id="pEmpty">No reviewed cases yet. Use "Model is right" or "Model is wrong" on a result to start building this page.</div>
   <div id="pBody" hidden>
     <div class="kpis" id="kpis"></div>
@@ -182,6 +186,7 @@
       <button class="btn subtle danger" id="forgetModel">Remove stored model</button>
     </div>
   </div>
+  <section class="card" id="mVariants" hidden></section>
   <div class="grid2">
     <section class="card"><h2>Overview</h2><dl class="facts" id="mFacts"></dl></section>
     <section class="card"><h2>Checks</h2><ul class="checks" id="mChecks"></ul></section>

@@ -54,12 +54,48 @@
   /* ------------------------------------------------------------------ model */
   // A model is one or more parts (one export, or a weighted combination of exports), each with its own
   // preprocessing. Probabilities are averaged with the weights; maps are averaged on the image.
-  const M = { parts: [], meta: null, selftest: null, backend: "", loadMs: 0, check: null, times: [] };
+  const M = { parts: [], meta: null, selftest: null, backend: "", loadMs: 0, check: null, times: [], variants: [], variant: null };
+
+  // Variants: the same loaded parts with other weights, e.g. "Model 1 + D" (0.5/0.5), "Model 1" (1/0), "D" (0/1).
+  // Switching only changes the weights, so it is instant. A folder without variants has one.
+  function variantsOf(meta) {
+    if (meta.variants && meta.variants.length) return meta.variants;
+    return [{ id: "default", name: meta.name, weights: partsOf(meta).map(p => p.weight), temperature: meta.temperature || 1 }];
+  }
+  const variantById = id => M.variants.find(v => v.id === id) || null;
+  // 'Other gene' settings of a variant: its own when it has them, the folder's for the combination
+  function ogFor(variantId) {
+    const base = (M.meta && M.meta.other_gene) || {};
+    const v = variantById(variantId) || (variantId == null ? M.variants[0] : null);
+    if (v && v.other_gene && v.other_gene.threshold !== undefined) return { ...base, ...v.other_gene };
+    if (!v || v === M.variants[0]) return base;
+    return { ...base, ...(v.other_gene || {}), enabled: false, threshold: null };
+  }
 
   function partsOf(meta) {
     if (meta.components) return meta.components.map(c => ({ file: c.file, weight: c.weight, preprocess: c.preprocess, cam: c.cam, name: c.name, n_folds: c.n_folds }));
     return [{ file: "model.onnx", weight: 1, preprocess: meta.preprocess, cam: meta.cam, name: meta.name, n_folds: meta.n_folds }];
   }
+
+  function buildVariantSelect() {
+    const sel = $("#variantSelect");
+    sel.innerHTML = M.variants.map(v => `<option value="${esc(v.id)}">${esc(v.name)}</option>`).join("");
+    sel.value = M.variant.id;
+    sel.hidden = M.variants.length < 2;
+  }
+  function setVariant(id) {
+    const v = variantById(id);
+    if (!v || v === M.variant) return;
+    M.variant = v;
+    M.times = [];
+    Settings.set(`variant.${M.meta.name}.${M.meta.created}`, v.id);
+    $("#variantSelect").value = v.id;
+    setPill("ready", `${v.name} · ${M.backend.split(" ")[0]}`);
+    toast(`Now using ${v.name}. New analyses use this model; earlier results keep the model that made them.`, 4500);
+    if (!$("#view-model").hidden) renderModelPage();
+    if (!$("#view-performance").hidden) renderPerformance();
+  }
+  $("#variantSelect").addEventListener("change", e => setVariant(e.target.value));
 
   function setPill(state, text) {
     const p = $("#modelPill");
@@ -129,13 +165,15 @@
   }
 
   // Every part on the same image: each prepares it its own way
-  async function runAll(rgba, w, h) {
+  async function runAll(rgba, w, h, weights = M.variant.weights) {
     const results = [];
     let ms = 0;
-    for (const part of M.parts) {
+    for (let i = 0; i < M.parts.length; i++) {
+      if (!(weights[i] > 0)) continue;                  // parts not used by this variant are skipped
+      const part = M.parts[i];
       const pre = FAFPre.preprocess(rgba, w, h, part.preprocess);
       const r = await runModel(part, pre.tensor);
-      r.frame = pre.frame; r.weight = part.weight;
+      r.frame = pre.frame; r.weight = weights[i]; r.part = i;
       ms += r.ms;
       results.push(r);
     }
@@ -172,12 +210,16 @@
       backends.push(backend);
     }
     const backend = backends.every(b => b.startsWith("WebGPU")) ? backends[0] : backends.find(b => !b.startsWith("WebGPU"));
-    Object.assign(M, { parts, backend, meta, selftest, times: [] });
+    const variants = variantsOf(meta);
+    const saved = Settings.get(`variant.${meta.name}.${meta.created}`, null);
+    Object.assign(M, { parts, backend, meta, selftest, times: [], variants,
+      variant: variants.find(v => v.id === saved) || variants[0] });
     progress(0.75, "Checking the model on a test image…");
     M.check = await runSelfTest();
     M.loadMs = performance.now() - t0;
     progress(1, "Ready");
-    setPill("ready", `${meta.name} · ${backend.split(" ")[0]}`);
+    setPill("ready", `${M.variant.name} · ${backend.split(" ")[0]}`);
+    buildVariantSelect();
     renderModelPage();
     buildGeneSelects();
     if (!M.check.ok) toast("Model check failed: see the Model page", 6000);
@@ -194,10 +236,16 @@
       const g = c.getContext("2d", { willReadFrequently: true });
       g.drawImage(img, 0, 0);
       const data = g.getImageData(0, 0, c.width, c.height).data;
-      const { results, ms } = await runAll(data, c.width, c.height);
-      const p = combine(results, 1);
-      const diff = Math.max(...p.map((v, i) => Math.abs(v - M.selftest.expected_probs[i])));
-      return { ok: diff <= (M.selftest.tolerance || 0.02), diff, ms };
+      const { results, ms } = await runAll(data, c.width, c.height, M.parts.map(() => 1));   // every part once
+      const per = {};
+      for (const v of M.variants) {       // each variant from the same outputs, against its own expected values
+        const used = results.filter(r => v.weights[r.part] > 0).map(r => ({ ...r, weight: v.weights[r.part] }));
+        const p = combine(used, 1);
+        const exp = (M.selftest.variants && M.selftest.variants[v.id]) || M.selftest.expected_probs;
+        per[v.id] = Math.max(...p.map((x, i) => Math.abs(x - exp[i])));
+      }
+      const diff = Math.max(...Object.values(per));
+      return { ok: diff <= (M.selftest.tolerance || 0.02), diff, per, ms };
     } catch (e) {
       console.error(e);
       return { ok: false, diff: NaN, error: String(e) };
@@ -348,7 +396,7 @@
     try {
       const img = await decode(entry.file);
       const { results, ms } = await runAll(img.rgba, img.w, img.h);
-      const T = M.meta.temperature || 1;
+      const T = M.variant.temperature ?? M.meta.temperature ?? 1;
       const probs = combine(results, T);
       let otherScore = 0;                                   // centroid score (older models; kept for comparison)
       for (const r of results) {
@@ -372,7 +420,7 @@
         id: uid(), createdAt: Date.now(), fileName: entry.file.name, caseRef: "",
         width: img.w, height: img.h, probs, top5: topK(probs).map(x => x[0]),
         otherScore, knnTop, cams,
-        model: { name: M.meta.name, created: M.meta.created, backend: M.backend, temperature: T },
+        model: { name: M.variant.name, variant: M.variant.id, set: M.meta.name, created: M.meta.created, backend: M.backend, temperature: T },
         timing: { modelMs: Math.round(ms), totalMs: 0 },
         review: { status: null, trueGene: null, note: "", at: null },
       };
@@ -459,8 +507,9 @@
 
   // 'Other gene' score as set in meta.json: kNN (1 - mean similarity to the k nearest training images)
   // when the record has it, otherwise the centroid score
+  const recVariant = rec => (rec.model && rec.model.variant) || null;
   function otherScoreOf(rec) {
-    const og = (M.meta && M.meta.other_gene) || {};
+    const og = ogFor(recVariant(rec));
     if (og.method === "knn" && rec.knnTop) {
       const k = Math.max(1, Math.min(og.k || 5, rec.knnTop.length));
       return 1 - rec.knnTop.slice(0, k).reduce((a, b) => a + b, 0) / k;
@@ -468,7 +517,7 @@
     return rec.otherScore;
   }
   function isOther(rec) {
-    const og = M.meta && M.meta.other_gene;
+    const og = M.meta && ogFor(recVariant(rec));
     const usable = og && (og.method !== "knn" || rec.knnTop);   // a kNN threshold does not apply to older records
     return !!(usable && og.enabled && og.threshold != null && otherScoreOf(rec) > og.threshold);
   }
@@ -530,9 +579,11 @@
   const pctVs = (p, thr) => (thr > 0 && Math.round(p * 100) === Math.round(thr * 100)) ? pct(p, 1) : pct(p);
 
   // Reference results: the test images (full model, as in this app) when the export has them, else validation
-  function expected(meta) {
-    if (meta.test && meta.test.coverage) return { coverage: meta.test.coverage, label: "test images", images: meta.test.images, kind: "test" };
-    return { coverage: (meta.validation && meta.validation.coverage) || [], label: "validation images", images: meta.validation && meta.validation.images, kind: "validation" };
+  function expected(meta, variantId) {
+    const v = variantById(variantId) || M.variant;
+    const src = v && (v.test || v.validation) ? v : meta;
+    if (src.test && src.test.coverage) return { coverage: src.test.coverage, label: "test images", images: src.test.images, kind: "test", ece: src.test.ece };
+    return { coverage: (src.validation && src.validation.coverage) || [], label: "validation images", images: src.validation && src.validation.images, kind: "validation" };
   }
 
   function renderResult() {
@@ -558,7 +609,7 @@
         <div class="sub">Consider full genetic testing. Closest of the 22: <b>${esc(top)}</b> (${pct(p1)}).</div>`;
     }
 
-    const ref = expected(meta);
+    const ref = expected(meta, recVariant(rec));
     const row = ref.coverage.find(r => Math.abs(r.threshold - thr) < 1e-6);
     $("#expect").textContent = row && row.top1 != null
       ? `On ${ref.label} at this level, ${pct(row.share)} were answered; the right gene was first in ${pct(row.top1)} and in the top 5 in ${pct(row.top5)}.`
@@ -586,7 +637,7 @@
     $("#reviewNote").value = rv.note || "";
     $("#savedFlag").textContent = rv.at ? `Saved ${fmtDate(rv.at)}` : "";
 
-    const og = meta.other_gene || {};
+    const og = ogFor(recVariant(rec));
     $("#techDetails").innerHTML = `
       <dt>Model</dt><dd>${esc(rec.model.name)} (${esc(rec.model.created)})</dd>
       <dt>Runs on</dt><dd>${esc(rec.model.backend)}</dd>
@@ -607,7 +658,6 @@
     if (syn.length) n.push(["info", `The top 5 include syndromic forms (${syn.join(", ")}): check for associated systemic features, such as hearing loss for Usher syndrome.`]);
     const ush = G.indexOf("USH2A"), ushs = G.indexOf("USH2A (syn.)");
     if (rec.top5.includes(ush) && rec.top5.includes(ushs)) n.push(["info", "USH2A appears as both syndromic and non-syndromic: FAF cannot tell these apart; a hearing assessment decides."]);
-    const og = M.meta.other_gene;
     if (isOther(rec)) n.push(["violet", "The image looks unlike the training images of all 22 genes: the gene may be outside this list."]);
     return n;
   }
@@ -707,7 +757,10 @@
     const all = await loadHistory();
     const q = $("#hSearch").value.trim().toLowerCase(), rv = $("#hReview").value, dc = $("#hDecision").value,
       gn = $("#hGene").value, so = $("#hSort").value, G = M.meta.classes;
+    fillModelSelect($("#hModel"), all, "All models", "");
+    const md = $("#hModel").value;
     let rows = all.filter(r => {
+      if (md && modelOf(r) !== md) return false;
       if (q && !(`${r.fileName} ${r.caseRef}`.toLowerCase().includes(q))) return false;
       const st = (r.review && r.review.status) || "unreviewed";
       if (rv && st !== rv) return false;
@@ -721,7 +774,7 @@
     $("#hTable tbody").innerHTML = rows.map(r => `
       <tr data-id="${r.id}">
         <td><img src="${r.thumbMap || r.thumb}" alt=""></td>
-        <td class="num">${fmtDate(r.createdAt)}</td>
+        <td class="num">${fmtDate(r.createdAt)}<div class="sub">${esc(modelOf(r))}</div></td>
         <td><div class="file">${esc(r.fileName)}</div><div class="sub">${esc(r.caseRef || "")}</div></td>
         <td><b>${esc(G[r.top5[0]])}</b> <span class="num">${pct(p1(r))}</span><div class="sub">then ${r.top5.slice(1, 3).map(k => esc(G[k])).join(", ")}</div></td>
         <td>${decisionBadge(r)}</td>
@@ -732,7 +785,19 @@
     const rvd = all.filter(r => r.review && r.review.status).length;
     $("#hSummary").textContent = all.length ? `${rows.length} of ${all.length} analyses shown · ${rvd} reviewed` : "";
   }
-  ["#hSearch", "#hReview", "#hDecision", "#hGene", "#hSort"].forEach(s => $(s).addEventListener("input", renderHistory));
+  ["#hSearch", "#hReview", "#hDecision", "#hGene", "#hSort", "#hModel"].forEach(s => $(s).addEventListener("input", renderHistory));
+
+  // Which model made a record, and a select listing the models found in the history
+  const modelOf = r => (r.model && r.model.name) || "unknown model";
+  function fillModelSelect(sel, all, allLabel, preferred) {
+    const names = [...new Set(all.map(modelOf))].sort();
+    if (names.length < 2) { sel.innerHTML = `<option value="">${allLabel}</option>`; sel.value = ""; sel.hidden = true; return; }
+    const prev = sel.dataset.filled ? sel.value : (names.includes(preferred) ? preferred : "");
+    sel.innerHTML = `<option value="">${allLabel}</option>` + names.map(n => `<option value="${esc(n)}">${esc(n)}</option>`).join("");
+    sel.value = names.includes(prev) || prev === "" ? prev : "";
+    sel.dataset.filled = "1";
+    sel.hidden = names.length < 2 && !sel.value;
+  }
   $("#hTable tbody").addEventListener("click", async e => {
     const del = e.target.closest("[data-del]");
     if (del) {
@@ -822,9 +887,14 @@
   });
 
   /* ------------------------------------------------------------------ performance */
+  $("#pModel").addEventListener("input", () => renderPerformance());
   async function renderPerformance() {
     if (!M.meta) return;
-    const G = M.meta.classes, all = await loadHistory();
+    const G = M.meta.classes, every = await loadHistory();
+    fillModelSelect($("#pModel"), every, "All models together", M.variant.name);
+    const md = $("#pModel").value;
+    const all = md ? every.filter(r => modelOf(r) === md) : every;
+    $("#pModelNote").textContent = md ? `Cases analysed with ${md}.` : (new Set(every.map(modelOf)).size > 1 ? "Cases from all models together: choose a model to compare like with like." : "");
     const known = all.filter(r => r.review && typeof r.review.trueGene === "number");
     $("#pEmpty").hidden = known.length > 0;
     $("#pBody").hidden = known.length === 0;
@@ -849,8 +919,9 @@
     }
     $("#pChart").innerHTML = lineChart(levels);
     const std = [0, 0.3, 0.5, 0.7, 0.9].map(t => levels.find(l => Math.abs(l.t - t) < 1e-6));
-    const ref = expected(M.meta), val = ref.coverage;
-    $("#pTable").innerHTML = `<table><thead><tr><th>Level</th><th class="r">Answered</th><th class="r">Right first</th><th class="r">In top 5</th><th class="r">${ref.kind === "test" ? "Test" : "Validation"}, right first</th></tr></thead><tbody>` +
+    const pv = md ? M.variants.find(v => v.name === md) : null;
+    const ref = expected(M.meta, pv ? pv.id : undefined), val = ref.coverage;
+    $("#pTable").innerHTML = `<table><thead><tr><th>Level</th><th class="r">Answered</th><th class="r">Right first</th><th class="r">In top 5</th><th class="r">${ref.kind === "test" ? "Test" : "Validation"} (${esc(pv ? pv.name : M.variant.name)}), right first</th></tr></thead><tbody>` +
       std.map(l => {
         const v = val.find(x => Math.abs(x.threshold - l.t) < 1e-6);
         return `<tr><td>${l.t === 0 ? "Accept all" : pct(l.t)}</td><td class="r">${l.n} (${pct(l.share)})</td><td class="r">${pct(l.top1)}</td><td class="r">${pct(l.top5)}</td><td class="r">${v && v.top1 != null ? pct(v.top1) : "–"}</td></tr>`;
@@ -891,23 +962,35 @@
     const m = M.meta;
     if (!m) return;
     const avg = M.times.length ? M.times.reduce((a, b) => a + b, 0) / M.times.length : null;
-    $("#mLead").textContent = `${m.name}: ${m.n_folds} networks${m.components ? ` from ${m.components.length} models` : ""} combined, ${m.components ? "for" : "trained on"} ${m.camera === "all" ? "Optos and Heidelberg" : m.camera === "optos" ? "Optos" : "Heidelberg"} images.`;
+    const nUsed = partsOf(m).filter((p, i) => (M.variant.weights[i] || 0) > 0);
+    $("#mLead").textContent = `${M.variant.name}: ${nUsed.reduce((n, p) => n + p.n_folds, 0)} networks${nUsed.length > 1 ? ` from ${nUsed.length} models` : ""} combined, ${m.components ? "for" : "trained on"} ${m.camera === "all" ? "Optos and Heidelberg" : m.camera === "optos" ? "Optos" : "Heidelberg"} images.`;
     $("#mCamera").textContent = m.camera === "optos" ? "Optos" : m.camera === "heidelberg" ? "Heidelberg" : "Optos and Heidelberg";
     const inputOf = pp => `${pp.input_size} × ${pp.input_size} px, ${pp.keep_aspect ? "proportions kept (padded)" : "stretched to a square"}`;
     const camOf = c => `${esc(c.method)}, ${c.size.join(" × ")} grid`;
-    const parts = partsOf(m);
+    const parts = partsOf(m), V = M.variant;
+    const w = i => V.weights[i] || 0;
+    $("#mVariants").hidden = M.variants.length < 2;
+    $("#mVariants").innerHTML = M.variants.length < 2 ? "" : `<h2>Model in use</h2>
+      <p class="lead small">All of these are loaded. Switching is instant; earlier results keep the model that made them.</p>
+      <div class="variants">${M.variants.map(v => {
+        const r = expected(m, v.id), a = r.coverage[0] || {};
+        const used = parts.filter((p, i) => v.weights[i] > 0).reduce((n, p) => n + p.n_folds, 0);
+        return `<button class="variant" data-variant="${esc(v.id)}" aria-pressed="${v === V}">
+          <b>${esc(v.name)}</b><span>${used} networks${v.weights.filter(x => x > 0).length > 1 ? `, ${v.weights.map(x => pct(x)).join(" / ")}` : ""}</span>
+          <span>${a.top1 != null ? `${r.kind === "test" ? "Test" : "Validation"}: ${pct(a.top1)} right first · ${pct(a.top5)} in top 5` : ""}</span></button>`;
+      }).join("")}</div>`;
     const partRows = parts.length === 1
       ? `<dt>Networks</dt><dd>${m.n_folds} (one per training fold, averaged)</dd>
          <dt>Image input</dt><dd>${inputOf(parts[0].preprocess)}</dd><dt>Maps</dt><dd>${camOf(parts[0].cam)}</dd>`
-      : `<dt>Combines</dt><dd>${parts.length} models, ${m.n_folds} networks in total; probabilities and maps averaged with the weights below</dd>` +
-        parts.map((c, i) => `<dt>Part ${i + 1}</dt><dd><b>${esc(c.name || c.file)}</b> · weight ${pct(c.weight)} · ${c.n_folds} networks · ${inputOf(c.preprocess)} · maps ${camOf(c.cam)}</dd>`).join("");
+      : `<dt>Combines</dt><dd>${parts.filter((c, i) => w(i) > 0).length} of ${parts.length} parts in use; probabilities and maps averaged with the weights below</dd>` +
+        parts.map((c, i) => `<dt>Part ${i + 1}</dt><dd><b>${esc(c.name || c.file)}</b> · ${w(i) > 0 ? `weight ${pct(w(i))}` : "not used by this model"} · ${c.n_folds} networks · ${inputOf(c.preprocess)} · maps ${camOf(c.cam)}</dd>`).join("");
     $("#mFacts").innerHTML = `
-      <dt>Model</dt><dd>${esc(m.name)}</dd><dt>Exported</dt><dd>${esc(m.created)}</dd>
+      <dt>Model</dt><dd>${esc(V.name)}${M.variants.length > 1 ? ` <span class="sub">(from the ${esc(m.name)} folder)</span>` : ""}</dd><dt>Exported</dt><dd>${esc(m.created)}</dd>
       <dt>Genes</dt><dd>${m.classes.length}</dd>${partRows}
-      <dt>Calibration</dt><dd>${m.temperature === 1 ? "no temperature needed (the averaged networks are already calibrated)" : `temperature ${m.temperature}`}${m.test && m.test.ece != null ? `; calibration error on test ${pct(m.test.ece, 1)}` : m.calibration ? `; validation calibration error ${pct(m.calibration.val_ece_after, 1)}` : ""}</dd>
+      <dt>Calibration</dt><dd>${(V.temperature ?? m.temperature) === 1 ? "no temperature needed (the averaged networks are already calibrated)" : `temperature ${V.temperature ?? m.temperature}`}${expected(m).ece != null ? `; calibration error on test ${pct(expected(m).ece, 1)}` : m.calibration ? `; validation calibration error ${pct(m.calibration.val_ece_after, 1)}` : ""}</dd>
       <dt>Runs on</dt><dd>${esc(M.backend)}</dd>
       <dt>Speed</dt><dd>${avg ? Math.round(avg) + " ms per image (model only)" : "–"}; loaded in ${(M.loadMs / 1000).toFixed(1)} s</dd>`;
-    const st = M.check || {};
+    const st = M.check || {}, ogM = ogFor(M.variant.id);
     const usage = await FAFStore.usage();
     const stored = await FAFStore.loadModel().then(x => !!x).catch(() => false);
     const items = [
@@ -917,8 +1000,8 @@
       [m.verify && m.verify.max_abs_prob_diff < 1e-3 ? "ok" : "warn", "Exported model verified", m.verify ? `ONNX and PyTorch agree on ${m.verify.images} test images (largest difference ${m.verify.max_abs_prob_diff.toExponential(1)}).` : "No verification report."],
       [M.backend.startsWith("WebGPU") ? "ok" : "warn", M.backend.startsWith("WebGPU") ? "Using the graphics card" : "Using the processor",
         M.backend.startsWith("WebGPU") ? "Fastest option." : "Works everywhere but is slower. Chrome or Edge on a recent computer usually enables the graphics card."],
-      [m.other_gene && m.other_gene.enabled ? "ok" : "warn", m.other_gene && m.other_gene.enabled ? "Other-gene detection on" : "Other-gene detection not active yet",
-        m.other_gene && m.other_gene.enabled ? `Threshold ${m.other_gene.threshold}.` : "It needs to be validated on images of other genes first. The score is computed and stored, but not shown as a result."],
+      [ogM.enabled ? "ok" : "warn", ogM.enabled ? "Other-gene detection on" : "Other-gene detection not active yet",
+        ogM.enabled ? `Threshold ${ogM.threshold}.` : "It needs to be validated on images of other genes first. The score is computed and stored, but not shown as a result."],
       [stored ? "ok" : "warn", stored ? "Model kept on this computer" : "Model not kept", stored ? "It opens automatically next time." : "You will need to choose the model folder again next time."],
     ];
     if (usage && usage.usage != null) items.push(["ok", "Storage", `${(usage.usage / 1e6).toFixed(0)} MB used by this app in the browser.`]);
@@ -931,10 +1014,11 @@
     $("#mExpect").innerHTML = cov.length ? `<table><thead><tr><th>Confidence level</th><th class="r">Images answered</th><th class="r">Right gene first</th><th class="r">Right gene in top 5</th></tr></thead><tbody>` +
       cov.map(r => `<tr><td>${r.threshold === 0 ? "Accept all" : pct(r.threshold)}</td><td class="r">${r.accepted} (${pct(r.share)})</td><td class="r">${f(r.top1)}</td><td class="r">${f(r.top5)}</td></tr>`).join("") +
       `</tbody></table><p class="hint">${ref.images} ${ref.label}.</p>` : "<p class='hint'>Not available.</p>";
-    $("#mOther").textContent = m.other_gene && m.other_gene.enabled
+    $("#mOther").textContent = ogM.enabled
       ? "Flags images that look unlike all 22 genes as possibly another gene."
       : "Detection of genes outside the 22 is being developed and is not active in this version.";
   }
+  $("#mVariants").addEventListener("click", e => { const b = e.target.closest("[data-variant]"); if (b) setVariant(b.dataset.variant); });
   $("#changeModel").addEventListener("click", () => showView("load"));
   $("#forgetModel").addEventListener("click", async () => {
     await FAFStore.forgetModel().catch(() => {});

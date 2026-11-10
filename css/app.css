@@ -268,3 +268,13 @@ td.r, th.r { text-align: right; }
   .grid2 { grid-template-columns: 1fr; }
 }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important; } }
+
+/* model switching */
+.variant-select { padding: 6px 10px; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--panel); color: var(--ink); font-size: 13.5px; margin-right: 8px; }
+.variants { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 10px; }
+.variant { text-align: left; border: 1px solid var(--line-strong); border-radius: 10px; background: var(--panel); padding: 12px 14px; display: flex; flex-direction: column; gap: 3px; color: var(--ink); cursor: pointer; }
+.variant b { font-size: 15px; }
+.variant span { font-size: 13px; color: var(--muted); }
+.variant[aria-pressed="true"] { border-color: var(--accent); background: var(--accent-soft); box-shadow: 0 0 0 1px var(--accent) inset; }
+.variant[aria-pressed="true"] b { color: var(--accent); }
+#mVariants { margin-bottom: 18px; }
