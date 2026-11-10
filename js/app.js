@@ -68,6 +68,12 @@
     $("#modelPillText").textContent = text;
   }
 
+  // ONNX Runtime 1.17 asks the graphics card for its details with adapter.requestAdapterInfo(), which Chrome
+  // removed (now the adapter.info property). Without this, WebGPU fails and every image runs on the processor.
+  if (typeof GPUAdapter !== "undefined" && typeof GPUAdapter.prototype.requestAdapterInfo !== "function") {
+    GPUAdapter.prototype.requestAdapterInfo = function () { return Promise.resolve(this.info || {}); };
+  }
+
   function setupOrt() {
     const wasm = new Blob([b64ToBytes(window.ORT_WASM_B64)], { type: "application/wasm" });
     const url = URL.createObjectURL(wasm);
@@ -82,7 +88,8 @@
   }
 
   async function createSession(bytes) {
-    const opts = { graphOptimizationLevel: "all" };
+    // logSeverityLevel 3: hide the warning that a few small nodes (e.g. the nearest-neighbour TopK) run on the processor
+    const opts = { graphOptimizationLevel: "all", logSeverityLevel: 3 };
     if (await hasWebGPU()) {
       try {
         const s = await ort.InferenceSession.create(bytes, { ...opts, executionProviders: ["webgpu"] });
