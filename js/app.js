@@ -52,7 +52,14 @@
   };
 
   /* ------------------------------------------------------------------ model */
-  const M = { session: null, meta: null, selftest: null, backend: "", loadMs: 0, check: null, times: [] };
+  // A model is one or more parts (one export, or a weighted combination of exports), each with its own
+  // preprocessing. Probabilities are averaged with the weights; maps are averaged on the image.
+  const M = { parts: [], meta: null, selftest: null, backend: "", loadMs: 0, check: null, times: [] };
+
+  function partsOf(meta) {
+    if (meta.components) return meta.components.map(c => ({ file: c.file, weight: c.weight, preprocess: c.preprocess, cam: c.cam, name: c.name, n_folds: c.n_folds }));
+    return [{ file: "model.onnx", weight: 1, preprocess: meta.preprocess, cam: meta.cam, name: meta.name, n_folds: meta.n_folds }];
+  }
 
   function setPill(state, text) {
     const p = $("#modelPill");
@@ -86,13 +93,11 @@
     return { session: s, backend: "WebAssembly (processor)" };
   }
 
-  async function runModel(tensor) {
-    const S = M.meta.preprocess.input_size;
+  async function runModel(part, tensor) {
+    const S = part.preprocess.input_size;
     const t0 = performance.now();
-    const out = await M.session.run({ image: new ort.Tensor("float32", tensor, [1, 3, S, S]) });
+    const out = await part.session.run({ image: new ort.Tensor("float32", tensor, [1, 3, S, S]) });
     const ms = performance.now() - t0;
-    M.times.push(ms);
-    if (M.times.length > 50) M.times.shift();
     const [F, K] = out.logits.dims;
     const logits = [], sims = [];
     for (let f = 0; f < F; f++) {
@@ -109,6 +114,31 @@
     return p;
   }
 
+  // Every part on the same image: each prepares it its own way
+  async function runAll(rgba, w, h) {
+    const results = [];
+    let ms = 0;
+    for (const part of M.parts) {
+      const pre = FAFPre.preprocess(rgba, w, h, part.preprocess);
+      const r = await runModel(part, pre.tensor);
+      r.frame = pre.frame; r.weight = part.weight;
+      ms += r.ms;
+      results.push(r);
+    }
+    M.times.push(ms);
+    if (M.times.length > 50) M.times.shift();
+    return { results, ms };
+  }
+
+  // Single export: temperature on each fold's logits. Combination: weighted mean of the parts'
+  // probabilities, then the temperature on its log (fitted that way in combine_exports.py).
+  function combine(results, T) {
+    if (!M.meta.components) return ensembleProbs(results[0].logits, T);
+    const K = results[0].logits[0].length, mix = new Array(K).fill(0);
+    results.forEach(r => ensembleProbs(r.logits, 1).forEach((v, k) => { mix[k] += r.weight * v; }));
+    return T === 1 ? mix : softmax(mix.map(v => Math.log(Math.max(v, 1e-12))), T);
+  }
+
   function progress(frac, text) {
     const box = $("#loadProgress");
     box.hidden = false;
@@ -119,10 +149,16 @@
   async function loadModel({ onnx, meta, selftest }, source) {
     setPill("busy", "Loading model…");
     const t0 = performance.now();
-    progress(0.35, "Starting the model…");
-    await sleep(30);
-    const { session, backend } = await createSession(onnx);
-    Object.assign(M, { session, backend, meta, selftest, times: [] });
+    const parts = partsOf(meta), backends = [];
+    for (let i = 0; i < parts.length; i++) {
+      progress(0.3 + 0.4 * i / parts.length, parts.length > 1 ? `Starting model ${i + 1} of ${parts.length}…` : "Starting the model…");
+      await sleep(30);
+      const { session, backend } = await createSession(onnx[i]);
+      parts[i].session = session;
+      backends.push(backend);
+    }
+    const backend = backends.every(b => b.startsWith("WebGPU")) ? backends[0] : backends.find(b => !b.startsWith("WebGPU"));
+    Object.assign(M, { parts, backend, meta, selftest, times: [] });
     progress(0.75, "Checking the model on a test image…");
     M.check = await runSelfTest();
     M.loadMs = performance.now() - t0;
@@ -144,11 +180,10 @@
       const g = c.getContext("2d", { willReadFrequently: true });
       g.drawImage(img, 0, 0);
       const data = g.getImageData(0, 0, c.width, c.height).data;
-      const pre = FAFPre.preprocess(data, c.width, c.height, M.meta.preprocess);
-      const r = await runModel(pre.tensor);
-      const p = ensembleProbs(r.logits, 1);
+      const { results, ms } = await runAll(data, c.width, c.height);
+      const p = combine(results, 1);
       const diff = Math.max(...p.map((v, i) => Math.abs(v - M.selftest.expected_probs[i])));
-      return { ok: diff <= (M.selftest.tolerance || 0.02), diff, ms: r.ms };
+      return { ok: diff <= (M.selftest.tolerance || 0.02), diff, ms };
     } catch (e) {
       console.error(e);
       return { ok: false, diff: NaN, error: String(e) };
@@ -157,11 +192,16 @@
 
   async function readModelFiles(files) {
     const find = n => files.find(f => f.name === n);
-    const fm = find("model.onnx"), fj = find("meta.json"), fs = find("selftest.json");
-    if (!fm || !fj || !fs) throw new Error("The folder must contain model.onnx, meta.json and selftest.json.");
-    progress(0.1, `Reading the model (${(fm.size / 1e6).toFixed(0)} MB)…`);
-    const [onnx, meta, selftest] = await Promise.all([fm.arrayBuffer(), fj.text().then(JSON.parse), fs.text().then(JSON.parse)]);
-    return { onnx: new Uint8Array(onnx), meta, selftest };
+    const fj = find("meta.json"), fs = find("selftest.json");
+    if (!fj || !fs) throw new Error("The folder must contain meta.json, selftest.json and the model file(s).");
+    const [meta, selftest] = await Promise.all([fj.text().then(JSON.parse), fs.text().then(JSON.parse)]);
+    const names = partsOf(meta).map(p => p.file), fm = names.map(find);
+    const missing = names.filter((n, i) => !fm[i]);
+    if (missing.length) throw new Error(`Missing in the folder: ${missing.join(", ")}.`);
+    const mb = fm.reduce((a, f) => a + f.size, 0) / 1e6;
+    progress(0.1, `Reading the model (${mb.toFixed(0)} MB)…`);
+    const onnx = (await Promise.all(fm.map(f => f.arrayBuffer()))).map(b => new Uint8Array(b));
+    return { onnx, meta, selftest };
   }
 
   async function tryStoredModel() {
@@ -169,7 +209,8 @@
       const m = await FAFStore.loadModel();
       if (!m) return false;
       progress(0.1, "Opening the stored model…");
-      await loadModel({ onnx: new Uint8Array(m.onnx), meta: m.meta, selftest: m.selftest }, "stored");
+      const bufs = Array.isArray(m.onnx) ? m.onnx : [m.onnx];      // older versions stored one file
+      await loadModel({ onnx: bufs.map(b => new Uint8Array(b)), meta: m.meta, selftest: m.selftest }, "stored");
       return true;
     } catch (e) { console.warn(e); return false; }
   }
@@ -179,7 +220,8 @@
     try {
       const [meta, selftest] = await Promise.all(["model/meta.json", "model/selftest.json"].map(u => fetch(u).then(r => { if (!r.ok) throw 0; return r.json(); })));
       progress(0.1, "Downloading the model…");
-      const onnx = new Uint8Array(await (await fetch("model/model.onnx")).arrayBuffer());
+      const onnx = [];
+      for (const p of partsOf(meta)) onnx.push(new Uint8Array(await (await fetch("model/" + p.file)).arrayBuffer()));
       await loadModel({ onnx, meta, selftest }, "served");
       return true;
     } catch (e) { return false; }
@@ -191,7 +233,7 @@
       const m = await readModelFiles(files);
       await loadModel(m, "files");
       if ($("#rememberModel").checked) {
-        FAFStore.saveModel({ onnx: m.onnx.buffer, meta: m.meta, selftest: m.selftest, savedAt: Date.now() })
+        FAFStore.saveModel({ onnx: m.onnx.map(u => u.buffer), meta: m.meta, selftest: m.selftest, savedAt: Date.now() })
           .then(() => toast("Model kept on this computer"))
           .catch(() => toast("Could not keep the model in this browser: choose the folder again next time", 5000));
       }
@@ -243,27 +285,36 @@
     return lut;
   })();
 
-  // Map of gene k drawn over the image area (W x H), using where the image sits in the model's square frame
+  // Map of gene k drawn over the image area (W x H). Each part's map is placed using where the image sits
+  // in that part's square frame, the parts are averaged with their weights, then scaled to [0, 255].
   function mapCanvas(rec, k, W, H) {
-    const { camH: ch, camW: cw, frame } = rec;
-    const cam = rec.cam, off = k * ch * cw;
+    const parts = rec.cams || [{ cam: rec.cam, camH: rec.camH, camW: rec.camW, frame: rec.frame, w: 1 }];
+    const acc = new Float32Array(W * H);
+    for (const { cam, camH: ch, camW: cw, frame, w } of parts) {
+      const off = k * ch * cw;
+      for (let py = 0; py < H; py++) {
+        const v = frame.y + (py + 0.5) / H * frame.h;
+        let y = v * ch - 0.5; y = Math.max(0, Math.min(ch - 1, y));
+        const y0 = Math.floor(y), y1 = Math.min(ch - 1, y0 + 1), fy = y - y0;
+        for (let px = 0; px < W; px++) {
+          const u = frame.x + (px + 0.5) / W * frame.w;
+          let x = u * cw - 0.5; x = Math.max(0, Math.min(cw - 1, x));
+          const x0 = Math.floor(x), x1 = Math.min(cw - 1, x0 + 1), fx = x - x0;
+          const a = cam[off + y0 * cw + x0], b = cam[off + y0 * cw + x1], c2 = cam[off + y1 * cw + x0], e = cam[off + y1 * cw + x1];
+          acc[py * W + px] += w * ((a * (1 - fx) + b * fx) * (1 - fy) + (c2 * (1 - fx) + e * fx) * fy);
+        }
+      }
+    }
+    let mx = 0;
+    for (let i = 0; i < acc.length; i++) if (acc[i] > mx) mx = acc[i];
+    const scale = mx > 0 ? 255 / mx : 0;
     const c = document.createElement("canvas");
     c.width = W; c.height = H;
     const g = c.getContext("2d");
     const im = g.createImageData(W, H), d = im.data;
-    for (let py = 0; py < H; py++) {
-      const v = frame.y + (py + 0.5) / H * frame.h;
-      let y = v * ch - 0.5; y = Math.max(0, Math.min(ch - 1, y));
-      const y0 = Math.floor(y), y1 = Math.min(ch - 1, y0 + 1), fy = y - y0;
-      for (let px = 0; px < W; px++) {
-        const u = frame.x + (px + 0.5) / W * frame.w;
-        let x = u * cw - 0.5; x = Math.max(0, Math.min(cw - 1, x));
-        const x0 = Math.floor(x), x1 = Math.min(cw - 1, x0 + 1), fx = x - x0;
-        const a = cam[off + y0 * cw + x0], b = cam[off + y0 * cw + x1], c2 = cam[off + y1 * cw + x0], e = cam[off + y1 * cw + x1];
-        const val = (a * (1 - fx) + b * fx) * (1 - fy) + (c2 * (1 - fx) + e * fx) * fy;
-        const i = Math.round(val), o = (py * W + px) * 4;
-        d[o] = JET[i * 3]; d[o + 1] = JET[i * 3 + 1]; d[o + 2] = JET[i * 3 + 2]; d[o + 3] = 255;
-      }
+    for (let i = 0; i < acc.length; i++) {
+      const j = Math.min(255, Math.round(acc[i] * scale)) * 3, o = i * 4;
+      d[o] = JET[j]; d[o + 1] = JET[j + 1]; d[o + 2] = JET[j + 2]; d[o + 3] = 255;
     }
     g.putImageData(im, 0, 0);
     return c;
@@ -282,20 +333,25 @@
     const t0 = performance.now();
     try {
       const img = await decode(entry.file);
-      const pre = FAFPre.preprocess(img.rgba, img.w, img.h, M.meta.preprocess);
-      const r = await runModel(pre.tensor);
+      const { results, ms } = await runAll(img.rgba, img.w, img.h);
       const T = M.meta.temperature || 1;
-      const probs = ensembleProbs(r.logits, T);
-      const maxSims = r.sims.map(s => Math.max(...s));
-      const otherScore = 1 - maxSims.reduce((a, b) => a + b, 0) / maxSims.length;
-      const cam = new Uint8Array(r.cam.length);
-      for (let i = 0; i < cam.length; i++) cam[i] = Math.round(Math.max(0, Math.min(1, r.cam[i])) * 255);
+      const probs = combine(results, T);
+      let otherScore = 0;
+      for (const r of results) {
+        const maxSims = r.sims.map(s => Math.max(...s));
+        otherScore += r.weight * (1 - maxSims.reduce((a, b) => a + b, 0) / maxSims.length);
+      }
+      const cams = results.map(r => {
+        const cam = new Uint8Array(r.cam.length);
+        for (let i = 0; i < cam.length; i++) cam[i] = Math.round(Math.max(0, Math.min(1, r.cam[i])) * 255);
+        return { cam, camH: r.camH, camW: r.camW, frame: r.frame, w: r.weight };
+      });
       const rec = {
         id: uid(), createdAt: Date.now(), fileName: entry.file.name, caseRef: "",
         width: img.w, height: img.h, probs, top5: topK(probs).map(x => x[0]),
-        otherScore, cam, camH: r.camH, camW: r.camW, frame: pre.frame,
+        otherScore, cams,
         model: { name: M.meta.name, created: M.meta.created, backend: M.backend, temperature: T },
-        timing: { modelMs: Math.round(r.ms), totalMs: 0 },
+        timing: { modelMs: Math.round(ms), totalMs: 0 },
         review: { status: null, trueGene: null, note: "", at: null },
       };
       const disp = scaledCanvas(img.canvas, 1600);
@@ -334,7 +390,7 @@
   }
 
   function addFiles(files) {
-    if (!M.session) { toast("Load the model first"); showView("load"); return; }
+    if (!M.parts.length) { toast("Load the model first"); showView("load"); return; }
     const imgs = [...files].filter(f => /^image\//.test(f.type) || /\.(tiff?|png|jpe?g|bmp)$/i.test(f.name));
     if (!imgs.length) { toast("No image files found"); return; }
     for (const f of imgs) session.push({ key: uid(), name: f.name, file: f, status: "queued" });
@@ -694,7 +750,11 @@
     toast("Preparing the backup…");
     const all = await FAFStore.all();
     const records = [];
-    for (const r of all) records.push({ ...r, display: r.display ? await blobToDataURL(r.display) : null, cam: bytesToB64(r.cam) });
+    for (const r of all) records.push({
+      ...r, display: r.display ? await blobToDataURL(r.display) : null,
+      cam: r.cam ? bytesToB64(r.cam) : undefined,
+      cams: r.cams ? r.cams.map(c => ({ ...c, cam: bytesToB64(c.cam) })) : undefined,
+    });
     download(`faf_backup_${stamp()}.json`, new Blob([JSON.stringify({ format: "faf-gene-assistant-backup", version: 1, exportedAt: Date.now(), records })], { type: "application/json" }));
   });
 
@@ -706,7 +766,10 @@
       if (data.format !== "faf-gene-assistant-backup") throw new Error("Not a backup file from this app");
       let n = 0;
       for (const r of data.records) {
-        await FAFStore.put({ ...r, display: r.display ? await dataURLToBlob(r.display) : null, cam: b64ToBytes(r.cam) });
+        const rec = { ...r, display: r.display ? await dataURLToBlob(r.display) : null };
+        if (r.cam) rec.cam = b64ToBytes(r.cam); else delete rec.cam;
+        if (r.cams) rec.cams = r.cams.map(c => ({ ...c, cam: b64ToBytes(c.cam) })); else delete rec.cams;
+        await FAFStore.put(rec);
         n++;
       }
       historyDirty = true; renderHistory(); updateHistCount();
@@ -784,14 +847,19 @@
     const m = M.meta;
     if (!m) return;
     const avg = M.times.length ? M.times.reduce((a, b) => a + b, 0) / M.times.length : null;
-    $("#mLead").textContent = `${m.name}: ${m.n_folds} networks combined, trained on ${m.camera === "all" ? "Optos and Heidelberg" : m.camera === "optos" ? "Optos" : "Heidelberg"} images.`;
+    $("#mLead").textContent = `${m.name}: ${m.n_folds} networks${m.components ? ` from ${m.components.length} models` : ""} combined, ${m.components ? "for" : "trained on"} ${m.camera === "all" ? "Optos and Heidelberg" : m.camera === "optos" ? "Optos" : "Heidelberg"} images.`;
     $("#mCamera").textContent = m.camera === "optos" ? "Optos" : m.camera === "heidelberg" ? "Heidelberg" : "Optos and Heidelberg";
-    const pp = m.preprocess;
+    const inputOf = pp => `${pp.input_size} × ${pp.input_size} px, ${pp.keep_aspect ? "proportions kept (padded)" : "stretched to a square"}`;
+    const camOf = c => `${esc(c.method)}, ${c.size.join(" × ")} grid`;
+    const parts = partsOf(m);
+    const partRows = parts.length === 1
+      ? `<dt>Networks</dt><dd>${m.n_folds} (one per training fold, averaged)</dd>
+         <dt>Image input</dt><dd>${inputOf(parts[0].preprocess)}</dd><dt>Maps</dt><dd>${camOf(parts[0].cam)}</dd>`
+      : `<dt>Combines</dt><dd>${parts.length} models, ${m.n_folds} networks in total; probabilities and maps averaged with the weights below</dd>` +
+        parts.map((c, i) => `<dt>Part ${i + 1}</dt><dd><b>${esc(c.name || c.file)}</b> · weight ${pct(c.weight)} · ${c.n_folds} networks · ${inputOf(c.preprocess)} · maps ${camOf(c.cam)}</dd>`).join("");
     $("#mFacts").innerHTML = `
       <dt>Model</dt><dd>${esc(m.name)}</dd><dt>Exported</dt><dd>${esc(m.created)}</dd>
-      <dt>Genes</dt><dd>${m.classes.length}</dd><dt>Networks</dt><dd>${m.n_folds} (one per training fold, averaged)</dd>
-      <dt>Image input</dt><dd>${pp.input_size} × ${pp.input_size} px, ${pp.keep_aspect ? "proportions kept (padded)" : "stretched to a square"}</dd>
-      <dt>Maps</dt><dd>${esc(m.cam.method)}, ${m.cam.size.join(" × ")} grid</dd>
+      <dt>Genes</dt><dd>${m.classes.length}</dd>${partRows}
       <dt>Calibration</dt><dd>temperature ${m.temperature}; validation calibration error ${pct(m.calibration.val_ece_before, 1)} → ${pct(m.calibration.val_ece_after, 1)}</dd>
       <dt>Runs on</dt><dd>${esc(M.backend)}</dd>
       <dt>Speed</dt><dd>${avg ? Math.round(avg) + " ms per image (model only)" : "–"}; loaded in ${(M.loadMs / 1000).toFixed(1)} s</dd>`;
@@ -828,7 +896,7 @@
 
   /* ------------------------------------------------------------------ navigation */
   function showView(v) {
-    if (v !== "load" && !M.session) v = "load";
+    if (v !== "load" && !M.parts.length) v = "load";
     $$("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === v));
     $$(".view").forEach(s => s.hidden = s.id !== "view-" + v);
     if (v === "history") renderHistory();
@@ -837,7 +905,7 @@
     if (v === "analyse") { renderSession(); if (current && current.id) { drawStage(); renderResult(); } }
   }
   $$("nav button").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
-  $("#modelPill").addEventListener("click", () => showView(M.session ? "model" : "load"));
+  $("#modelPill").addEventListener("click", () => showView(M.parts.length ? "model" : "load"));
 
   // file inputs and drag & drop
   $("#modelFolder").addEventListener("change", e => onModelFiles(e.target.files));

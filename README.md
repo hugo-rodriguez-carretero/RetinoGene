@@ -13,7 +13,8 @@ computer. Works in Chrome, Edge and Safari on Windows and macOS.
 
 1. Copy this folder and the model folder to the computer.
 2. Double-click `index.html`.
-3. The first time, choose the model folder (`model.onnx`, `meta.json`, `selftest.json`). With "Keep the model
+3. The first time, choose the model folder (`meta.json`, `selftest.json` and `model.onnx`, or `model_1.onnx`,
+   `model_2.onnx`… for a combined model). With "Keep the model
    on this computer" ticked, it opens automatically afterwards.
 4. Drop FAF images (JPEG or PNG; TIFF only in Safari) on the Analyse page.
 
@@ -39,6 +40,8 @@ computer. Works in Chrome, Edge and Safari on Windows and macOS.
 - On every start the app runs a built-in synthetic test image and compares the probabilities with those the
   training code gave for it (`selftest.json`). The Model page shows the result.
 - Probabilities are temperature-calibrated on the validation folds (`meta.json`, `temperature`).
+- A combined model runs every part with its own preprocessing, takes the weighted mean of their probabilities,
+  then applies one temperature to it; the maps are the weighted mean of the parts' maps, placed on the image.
 - Maps are LayerCAM on the network's last convolutional layer, computed inside the model file for all 22 genes.
 - "Other gene" detection: the model also returns how similar the image is to each gene's training images. The
   score is stored with every result but stays switched off (`meta.json`, `other_gene.enabled`) until it has been
