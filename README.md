@@ -1,7 +1,7 @@
 # FAF Gene Assistant (research prototype)
 
 A browser app that suggests the most likely of 22 retinitis pigmentosa genes from one fundus autofluorescence
-(FAF) image, shows the five most likely genes with calibrated probabilities, refers low-confidence cases for
+(FAF) image, shows the five most likely genes with their probabilities, refers low-confidence cases for
 genetic testing, and shows where in the image the model found its evidence.
 
 It runs **entirely on the user's computer**: no installation, no internet, no server. Images never leave the
@@ -39,7 +39,9 @@ computer. Works in Chrome, Edge and Safari on Windows and macOS.
   is in `vendor/` (MIT licence); its WebAssembly file is embedded as base64 so the app works from a local folder.
 - On every start the app runs a built-in synthetic test image and compares the probabilities with those the
   training code gave for it (`selftest.json`). The Model page shows the result.
-- Probabilities are temperature-calibrated on the validation folds (`meta.json`, `temperature`).
+- No temperature scaling (T = 1, `meta.json`, `temperature`): a temperature fitted on the validation folds cannot
+  see the full ensemble (each validation image is scored only by the networks that did not train on it) and made
+  it underconfident on test (ECE 0.065 -> 0.140 for Model 1 + D). Each confidence level shows its test results.
 - A combined model runs every part with its own preprocessing, takes the weighted mean of their probabilities,
   then applies one temperature to it; the maps are the weighted mean of the parts' maps, placed on the image.
 - Maps are LayerCAM on the network's last convolutional layer, computed inside the model file for all 22 genes.

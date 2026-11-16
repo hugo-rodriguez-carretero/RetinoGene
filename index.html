@@ -90,6 +90,7 @@
         <div class="seg full" id="threshold">
           <button data-v="0">Accept all</button><button data-v="0.3">30%</button><button data-v="0.5">50%</button><button data-v="0.7">70%</button><button data-v="0.9">90%</button>
         </div>
+        <p class="hint level-key" id="levelKey"></p>
         <p class="expect" id="expect"></p>
       </div>
       <div class="block">
@@ -219,7 +220,7 @@
     <li><b>Review</b>: mark the answer right or wrong, choose the true gene when known, and add notes. Reviews feed the Performance page.</li>
   </ol>
   <h2>Reading the probabilities</h2>
-  <p>Probabilities are calibrated: on test images, among answers given with 70% confidence, about 70% were correct. The five suggestions are shown even below your confidence level, for reference.</p>
+  <p>The confidence is the model's own probability for its top gene. Read it as a ranking of how sure the model is, not as an exact chance: the numbers under each confidence level show what that level gave on the test images (how many answers were given, and how often the right gene came first). The five suggestions are shown even below your confidence level, for reference.</p>
   <h2>Reading the map</h2>
   <p>The map shows where the model found evidence for the selected gene. It shows where the model looked, not what it saw: two genes can have similar maps when the model reads the same region differently.</p>
   <h2>Where your data is</h2>

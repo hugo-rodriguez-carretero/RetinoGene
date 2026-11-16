@@ -590,6 +590,25 @@
     return { coverage: (src.validation && src.validation.coverage) || [], label: "validation images", images: src.validation && src.validation.images, kind: "validation" };
   }
 
+  // Each confidence-level button also shows what that level gave on the reference images
+  // (share answered · right gene first), so levels can be compared before choosing one.
+  function renderLevels(ref) {
+    let shown = false;
+    $$("#threshold button").forEach(b => {
+      const t = +b.dataset.v, name = t === 0 ? "Accept all" : pct(t);
+      const r = ref.coverage.find(x => Math.abs(x.threshold - t) < 1e-6);
+      if (r && r.top1 != null) {
+        shown = true;
+        b.innerHTML = `<span class="lv">${name}</span><span class="lv-sub">${pct(r.share)} · ${pct(r.top1)}</span>`;
+        b.title = `On ${ref.label}: ${pct(r.share)} of images answered, right gene first in ${pct(r.top1)}, in the top 5 in ${pct(r.top5)}`;
+      } else {
+        b.textContent = name;
+        b.title = "";
+      }
+    });
+    $("#levelKey").textContent = shown ? `Under each level: images answered · right gene first, on ${ref.label}.` : "";
+  }
+
   function renderResult() {
     const rec = current, meta = M.meta, G = meta.classes;
     const p1 = rec.probs[rec.top5[0]], thr = threshold(), dec = decisionOf(rec, thr);
@@ -614,6 +633,7 @@
     }
 
     const ref = expected(meta, recVariant(rec));
+    renderLevels(ref);
     const row = ref.coverage.find(r => Math.abs(r.threshold - thr) < 1e-6);
     $("#expect").textContent = row && row.top1 != null
       ? `On ${ref.label} at this level, ${pct(row.share)} were answered; the right gene was first in ${pct(row.top1)} and in the top 5 in ${pct(row.top5)}.`
@@ -991,7 +1011,7 @@
     $("#mFacts").innerHTML = `
       <dt>Model</dt><dd>${esc(V.name)}${M.variants.length > 1 ? ` <span class="sub">(from the ${esc(m.name)} folder)</span>` : ""}</dd><dt>Exported</dt><dd>${esc(m.created)}</dd>
       <dt>Genes</dt><dd>${m.classes.length}</dd>${partRows}
-      <dt>Calibration</dt><dd>${(V.temperature ?? m.temperature) === 1 ? "no temperature needed (the averaged networks are already calibrated)" : `temperature ${V.temperature ?? m.temperature}`}${expected(m).ece != null ? `; calibration error on test ${pct(expected(m).ece, 1)}` : m.calibration ? `; validation calibration error ${pct(m.calibration.val_ece_after, 1)}` : ""}</dd>
+      <dt>Calibration</dt><dd>${(V.temperature ?? m.temperature) === 1 ? "none (T = 1): a temperature fitted on validation made the full ensemble underconfident on test" : `temperature ${V.temperature ?? m.temperature}`}${expected(m).ece != null ? `; calibration error on test ${pct(expected(m).ece, 1)}` : m.calibration ? `; validation calibration error ${pct(m.calibration.val_ece_after, 1)}` : ""}</dd>
       <dt>Runs on</dt><dd>${esc(M.backend)}</dd>
       <dt>Speed</dt><dd>${avg ? Math.round(avg) + " ms per image (model only)" : "–"}; loaded in ${(M.loadMs / 1000).toFixed(1)} s</dd>`;
     const st = M.check || {}, ogM = ogFor(M.variant.id);
@@ -1012,7 +1032,7 @@
     $("#mChecks").innerHTML = items.map(([c, t, s]) => `<li><span class="ic ${c}">${c === "ok" ? "✓" : c === "warn" ? "!" : "✕"}</span><div><b>${t}</b><small>${s}</small></div></li>`).join("");
     const ref = expected(m), cov = ref.coverage;
     $("#mExpectLead").textContent = ref.kind === "test"
-      ? "Results of this exact model on test images that were never used for training or for any choice. The percentages it shows are calibrated: a 70% answer is right about 70% of the time."
+      ? "Results of this exact model on test images that were never used for training or for any choice. Use this table to choose a confidence level: it shows how many images each level answers and how often it is right."
       : "Results on validation images (not seen in training). The app averages more networks, so it usually does a little better.";
     const f = v => v == null ? "–" : pct(v);
     $("#mExpect").innerHTML = cov.length ? `<table><thead><tr><th>Confidence level</th><th class="r">Images answered</th><th class="r">Right gene first</th><th class="r">Right gene in top 5</th></tr></thead><tbody>` +
