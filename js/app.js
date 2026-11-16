@@ -119,14 +119,17 @@
     ort.env.logLevel = "error";
   }
 
+  // Processor only: "?cpu" in the address, or remembered for this browser after the graphics card gave empty maps
+  const forceCpu = () => new URLSearchParams(location.search).has("cpu") || Settings.get("forceCpu", false);
+
   async function hasWebGPU() {
     try { return !!(navigator.gpu && await navigator.gpu.requestAdapter()); } catch (e) { return false; }
   }
 
-  async function createSession(bytes) {
+  async function createSession(bytes, cpu = forceCpu()) {
     // logSeverityLevel 3: hide the warning that a few small nodes (e.g. the nearest-neighbour TopK) run on the processor
     const opts = { graphOptimizationLevel: "all", logSeverityLevel: 3 };
-    if (await hasWebGPU()) {
+    if (!cpu && await hasWebGPU()) {
       try {
         const s = await ort.InferenceSession.create(bytes, { ...opts, executionProviders: ["webgpu"] });
         return { session: s, backend: "WebGPU (graphics card)" };
@@ -220,14 +223,39 @@
       variant: variants.find(v => v.id === saved) || variants[0] });
     progress(0.75, "Checking the model on a test image…");
     M.check = await runSelfTest();
+    M.mapFallback = false;
+    if (M.check.maps && !M.check.maps.ok && M.backend.startsWith("WebGPU")) {
+      console.warn("Maps from the graphics card are " + M.check.maps.why + ": restarting the model on the processor");
+      progress(0.8, "The graphics card gave empty maps: restarting on the processor…");
+      for (const pt of M.parts) { try { await pt.session.release(); } catch (e) { /* already released */ } }
+      for (let i = 0; i < M.parts.length; i++) M.parts[i].session = (await createSession(onnx[i], true)).session;
+      M.backend = "WebAssembly (processor)";
+      M.check = await runSelfTest();
+      M.mapFallback = true;
+      Settings.set("forceCpu", true);
+    }
     M.loadMs = performance.now() - t0;
     progress(1, "Ready");
-    setPill("ready", `${M.variant.name} · ${backend.split(" ")[0]}`);
+    setPill("ready", `${M.variant.name} · ${M.backend.split(" ")[0]}`);
     buildVariantSelect();
     renderModelPage();
     buildGeneSelects();
     if (!M.check.ok) toast("Model check failed: see the Model page", 6000);
     return source;
+  }
+
+  // The probabilities can be right while a backend returns empty maps (seen with WebGPU in Edge): a map is
+  // usable when all its values are numbers and some of them survive the 8-bit storage (>= 1/255).
+  function mapHealth(results) {
+    for (const r of results) {
+      let mx = 0;
+      for (const v of r.cam) {
+        if (!Number.isFinite(v)) return { ok: false, why: "not-a-number values" };
+        if (v > mx) mx = v;
+      }
+      if (mx < 1 / 255) return { ok: false, why: "empty (all zero)" };
+    }
+    return { ok: true };
   }
 
   async function runSelfTest() {
@@ -249,7 +277,7 @@
         per[v.id] = Math.max(...p.map((x, i) => Math.abs(x - exp[i])));
       }
       const diff = Math.max(...Object.values(per));
-      return { ok: diff <= (M.selftest.tolerance || 0.02), diff, per, ms };
+      return { ok: diff <= (M.selftest.tolerance || 0.02), diff, per, ms, maps: mapHealth(results) };
     } catch (e) {
       console.error(e);
       return { ok: false, diff: NaN, error: String(e) };
@@ -1021,6 +1049,10 @@
       [st.ok ? "ok" : "bad", st.ok ? "Model check passed" : "Model check failed",
         st.ok ? `On a built-in test image, this browser gives the same probabilities as the training code (largest difference ${(st.diff * 100).toFixed(2)} points).`
           : `Probabilities differ from the training code (${isNaN(st.diff) ? esc(st.error || "error") : (st.diff * 100).toFixed(2) + " points"}). Do not use the results; contact the research team.`],
+      st.maps ? [st.maps.ok ? (M.mapFallback ? "warn" : "ok") : "bad", st.maps.ok ? "Evidence maps work" : "Evidence maps do not work",
+        !st.maps.ok ? `On the test image the maps are ${esc(st.maps.why)}. Predictions are still valid; contact the research team.`
+          : M.mapFallback ? "The graphics card gave empty maps in this browser, so the model runs on the processor here (same results, slower)."
+          : "On the built-in test image, the maps contain valid values."] : null,
       [m.verify && m.verify.max_abs_prob_diff < 1e-3 ? "ok" : "warn", "Exported model verified", m.verify ? `ONNX and PyTorch agree on ${m.verify.images} test images (largest difference ${m.verify.max_abs_prob_diff.toExponential(1)}).` : "No verification report."],
       [M.backend.startsWith("WebGPU") ? "ok" : "warn", M.backend.startsWith("WebGPU") ? "Using the graphics card" : "Using the processor",
         M.backend.startsWith("WebGPU") ? "Fastest option." : "Works everywhere but is slower. Chrome or Edge on a recent computer usually enables the graphics card."],
@@ -1028,6 +1060,7 @@
         ogM.enabled ? `Threshold ${ogM.threshold}.` : "It needs to be validated on images of other genes first. The score is computed and stored, but not shown as a result."],
       [stored ? "ok" : "warn", stored ? "Model kept on this computer" : "Model not kept", stored ? "It opens automatically next time." : "You will need to choose the model folder again next time."],
     ];
+    for (let i = items.length - 1; i >= 0; i--) if (!items[i]) items.splice(i, 1);
     if (usage && usage.usage != null) items.push(["ok", "Storage", `${(usage.usage / 1e6).toFixed(0)} MB used by this app in the browser.`]);
     $("#mChecks").innerHTML = items.map(([c, t, s]) => `<li><span class="ic ${c}">${c === "ok" ? "✓" : c === "warn" ? "!" : "✕"}</span><div><b>${t}</b><small>${s}</small></div></li>`).join("");
     const ref = expected(m), cov = ref.coverage;
