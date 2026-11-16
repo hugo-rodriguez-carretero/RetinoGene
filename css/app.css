@@ -83,6 +83,9 @@ nav .count { font-size: 12px; font-weight: 600; margin-left: 2px; opacity: .8; }
 .seg button[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); font-weight: 650; }
 .seg.full { display: flex; }
 .seg.full button { flex: 1; padding: 7px 4px; }
+#threshold button { display: flex; flex-direction: column; align-items: center; line-height: 1.25; }
+#threshold .lv-sub { font-size: 11px; font-weight: 500; font-variant-numeric: tabular-nums; opacity: .85; }
+.level-key { margin: 6px 0 0; font-size: 11.5px; }
 .hint { color: var(--muted); font-size: 12.5px; }
 
 .view { min-height: calc(100vh - 60px); }
