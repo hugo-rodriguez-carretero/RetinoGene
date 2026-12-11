@@ -3,14 +3,14 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>FAF Gene Assistant</title>
+<title>RetinoGene</title>
 <link rel="stylesheet" href="css/app.css">
 </head>
 <body>
 <header class="top">
   <div class="brand">
     <svg viewBox="0 0 32 32" aria-hidden="true"><circle cx="16" cy="16" r="13" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="16" cy="16" r="5.5" fill="currentColor"/></svg>
-    <div><b>FAF Gene Assistant</b><span>Research prototype</span></div>
+    <div><b>RetinoGene</b><span>Research prototype</span></div>
   </div>
   <nav role="tablist" aria-label="Sections">
     <button role="tab" data-view="analyse" aria-selected="true">Analyse</button>
@@ -18,6 +18,7 @@
     <button role="tab" data-view="performance" aria-selected="false">Performance</button>
     <button role="tab" data-view="model" aria-selected="false">Model</button>
     <button role="tab" data-view="help" aria-selected="false">Help</button>
+    <button role="tab" data-view="about" aria-selected="false">About</button>
   </nav>
   <div class="spacer"></div>
   <select id="variantSelect" class="variant-select" title="Model in use (switches instantly)" aria-label="Model in use" hidden></select>
@@ -227,6 +228,18 @@
   <p>Everything stays on this computer, in this browser: images are never uploaded. History is kept until you delete it. Clearing the browser's data, or using another browser or a private window, starts with an empty history, so use <b>Back up</b> regularly.</p>
   <h2>Keyboard</h2>
   <p>Left and right arrows move between images of the session. Keys 1 to 5 show the map of that gene.</p>
+</section>
+
+<!-- ABOUT -->
+<section class="view page prose" id="view-about" hidden>
+  <h1>About RetinoGene</h1>
+  <p>RetinoGene is a research prototype that suggests the gene most likely to cause retinitis pigmentosa from a single fundus autofluorescence image, ranks the five most likely genes, refers uncertain cases and shows where in the image the model found its evidence.</p>
+  <h2>Developer</h2>
+  <p>RetinoGene, its deep learning models and this application were designed and developed by <b>Hugo Rodríguez Carretero</b> (Universidade de Trás-os-Montes e Alto Douro, Portugal; ORCID <a href="https://orcid.org/0009-0009-6914-9181" target="_blank" rel="noopener">0009-0009-6914-9181</a>).</p>
+  <h2>Study</h2>
+  <p>Rodríguez Carretero H, Machado J, Marta A, Pires D, Marques JP, Cunha A. <i>RetinoGene: Gene Prediction for Retinitis Pigmentosa Using Fundus Autofluorescence Images With Confidence-Based Referral.</i> Preprint, Zenodo, 2026. <a href="https://doi.org/10.5281/zenodo.25066980" target="_blank" rel="noopener">doi:10.5281/zenodo.25066980</a></p>
+  <h2>Use</h2>
+  <p>For research use only. Not a medical device: genetic testing remains the reference.</p>
 </section>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>

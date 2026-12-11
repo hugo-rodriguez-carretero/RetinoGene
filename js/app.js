@@ -1,5 +1,5 @@
 /*
- * FAF Gene Assistant: browser prototype.
+ * RetinoGene: browser prototype.
  * Runs the exported model (model.onnx) locally with ONNX Runtime Web (WebGPU when available, else WebAssembly).
  * Images never leave the computer; results and reviews are stored in this browser (IndexedDB).
  */
@@ -1085,7 +1085,7 @@
 
   /* ------------------------------------------------------------------ navigation */
   function showView(v) {
-    if (v !== "load" && !M.parts.length) v = "load";
+    if (v !== "load" && v !== "help" && v !== "about" && !M.parts.length) v = "load";
     $$("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === v));
     $$(".view").forEach(s => s.hidden = s.id !== "view-" + v);
     if (v === "history") renderHistory();
