@@ -1,4 +1,6 @@
-# FAF Gene Assistant (research prototype)
+# RetinoGene (research prototype)
+
+Developed by Hugo Rodríguez Carretero.
 
 A browser app that suggests the most likely of 22 retinitis pigmentosa genes from one fundus autofluorescence
 (FAF) image, shows the five most likely genes with their probabilities, refers low-confidence cases for
