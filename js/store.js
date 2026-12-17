@@ -1,8 +1,3 @@
-/*
- * Local storage on this computer (IndexedDB). Nothing leaves the browser.
- *   records: one entry per analysed image (prediction, maps, small images, clinician review)
- *   models:  optional copy of the loaded model, so it does not have to be chosen again
- */
 (function () {
   "use strict";
   const DB_NAME = "faf-gene-assistant";
@@ -51,7 +46,7 @@
     get(id) { return tx("records", "readonly", s => req2p(s.get(id))); },
     del(id) { return tx("records", "readwrite", s => req2p(s.delete(id))); },
     clear() { return tx("records", "readwrite", s => req2p(s.clear())); },
-    // everything except the large display image, newest first
+    
     async list() {
       const all = await tx("records", "readonly", s => req2p(s.getAll()));
       return all.map(r => { const { display, ...rest } = r; return rest; })

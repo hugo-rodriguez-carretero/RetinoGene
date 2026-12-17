@@ -1,0 +1,31 @@
+cff-version: 1.2.0
+message: "If you use RetinoGene in your research, please cite the paper below."
+title: "RetinoGene"
+type: software
+authors:
+  - family-names: "Rodríguez Carretero"
+    given-names: "Hugo"
+    orcid: "https://orcid.org/0009-0009-6914-9181"
+license-url: "https://polyformproject.org/licenses/noncommercial/1.0.0"
+preferred-citation:
+  type: article
+  title: "RetinoGene: Gene Prediction for Retinitis Pigmentosa Using Fundus Autofluorescence Images With Confidence-Based Referral"
+  authors:
+    - family-names: "Rodríguez Carretero"
+      given-names: "Hugo"
+      orcid: "https://orcid.org/0009-0009-6914-9181"
+    - family-names: "Machado"
+      given-names: "Jorge"
+    - family-names: "Marta"
+      given-names: "Ana"
+    - family-names: "Pires"
+      given-names: "Daniela"
+    - family-names: "Marques"
+      given-names: "João Pedro"
+    - family-names: "Cunha"
+      given-names: "António"
+  year: 2026
+  publisher:
+    name: "Zenodo"
+  doi: "10.5281/zenodo.25066980"
+  notes: "Preprint"
