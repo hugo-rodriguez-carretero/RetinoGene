@@ -1,12 +1,16 @@
 /*
- * RetinoGene: browser prototype.
- * Runs the exported model (model.onnx) locally with ONNX Runtime Web (WebGPU when available, else WebAssembly).
- * Images never leave the computer; results and reviews are stored in this browser (IndexedDB).
+ * RetinoGene
+ * Copyright (c) 2026 Hugo Rodríguez Carretero. All rights reserved.
+ * Free for non-commercial research use under the PolyForm Noncommercial License 1.0.0 (see LICENSE).
+ * If you use RetinoGene in your research, please cite:
+ * Rodríguez Carretero H, Machado J, Marta A, Pires D, Marques JP, Cunha A. RetinoGene: Gene Prediction for
+ * Retinitis Pigmentosa Using Fundus Autofluorescence Images With Confidence-Based Referral. Zenodo. 2026.
+ * doi:10.5281/zenodo.25066980
  */
 (function () {
   "use strict";
 
-  /* ------------------------------------------------------------------ utilities */
+  
   const $ = (s, el = document) => el.querySelector(s);
   const $$ = (s, el = document) => [...el.querySelectorAll(s)];
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -25,7 +29,7 @@
 
   const Settings = {
     get(k, d) { try { const v = localStorage.getItem("faf." + k); return v === null ? d : JSON.parse(v); } catch (e) { return d; } },
-    set(k, v) { try { localStorage.setItem("faf." + k, JSON.stringify(v)); } catch (e) { /* storage unavailable: keep in memory only */ } },
+    set(k, v) { try { localStorage.setItem("faf." + k, JSON.stringify(v)); } catch (e) {  } },
   };
 
   function softmax(arr, T = 1) {
@@ -45,25 +49,25 @@
   const blobToDataURL = b => new Promise(r => { const f = new FileReader(); f.onload = () => r(f.result); f.readAsDataURL(b); });
   const dataURLToBlob = async d => (await fetch(d)).blob();
 
-  // Gene notes (syndromic genes and their syndromes)
+  
   const SYNDROME = {
     "USH2A (syn.)": "Usher syndrome", "ADGRV1 (syn.)": "Usher syndrome", "MYO7A (syn.)": "Usher syndrome",
     "ARSG (syn.)": "Usher syndrome (type IV)", "BBS1 (syn.)": "Bardet-Biedl syndrome", "BBS10 (syn.)": "Bardet-Biedl syndrome",
   };
 
-  /* ------------------------------------------------------------------ model */
-  // A model is one or more parts (one export, or a weighted combination of exports), each with its own
-  // preprocessing. Probabilities are averaged with the weights; maps are averaged on the image.
+  
+  
+  
   const M = { parts: [], meta: null, selftest: null, backend: "", loadMs: 0, check: null, times: [], variants: [], variant: null };
 
-  // Variants: the same loaded parts with other weights, e.g. "Model 1 + D" (0.5/0.5), "Model 1" (1/0), "D" (0/1).
-  // Switching only changes the weights, so it is instant. A folder without variants has one.
+  
+  
   function variantsOf(meta) {
     if (meta.variants && meta.variants.length) return meta.variants;
     return [{ id: "default", name: meta.name, weights: partsOf(meta).map(p => p.weight), temperature: meta.temperature || 1 }];
   }
   const variantById = id => M.variants.find(v => v.id === id) || null;
-  // 'Other gene' settings of a variant: its own when it has them, the folder's for the combination
+  
   function ogFor(variantId) {
     const base = (M.meta && M.meta.other_gene) || {};
     const v = variantById(variantId) || (variantId == null ? M.variants[0] : null);
@@ -104,8 +108,8 @@
     $("#modelPillText").textContent = text;
   }
 
-  // ONNX Runtime 1.17 asks the graphics card for its details with adapter.requestAdapterInfo(), which Chrome
-  // removed (now the adapter.info property). Without this, WebGPU fails and every image runs on the processor.
+  
+  
   if (typeof GPUAdapter !== "undefined" && typeof GPUAdapter.prototype.requestAdapterInfo !== "function") {
     GPUAdapter.prototype.requestAdapterInfo = function () { return Promise.resolve(this.info || {}); };
   }
@@ -113,13 +117,13 @@
   function setupOrt() {
     const wasm = new Blob([b64ToBytes(window.ORT_WASM_B64)], { type: "application/wasm" });
     const url = URL.createObjectURL(wasm);
-    ort.env.wasm.numThreads = 1;      // threads need a web server with special headers; one thread works everywhere
+    ort.env.wasm.numThreads = 1;      
     ort.env.wasm.proxy = false;
     ort.env.wasm.wasmPaths = { "ort-wasm-simd.jsep.wasm": url, "ort-wasm-simd.wasm": url, "ort-wasm.wasm": url };
     ort.env.logLevel = "error";
   }
 
-  // Processor only: "?cpu" in the address, or remembered for this browser after the graphics card gave empty maps
+  
   const forceCpu = () => new URLSearchParams(location.search).has("cpu") || Settings.get("forceCpu", false);
 
   async function hasWebGPU() {
@@ -127,7 +131,7 @@
   }
 
   async function createSession(bytes, cpu = forceCpu()) {
-    // logSeverityLevel 3: hide the warning that a few small nodes (e.g. the nearest-neighbour TopK) run on the processor
+    
     const opts = { graphOptimizationLevel: "all", logSeverityLevel: 3 };
     if (!cpu && await hasWebGPU()) {
       try {
@@ -150,7 +154,7 @@
       logits.push(Array.from(out.logits.data.subarray(f * K, (f + 1) * K)));
       sims.push(Array.from(out.sims.data.subarray(f * K, (f + 1) * K)));
     }
-    // nearest training images per fold, sorted (models exported with the kNN 'other gene' output)
+    
     let knn = null;
     if (out.knn) {
       const [, Kn] = out.knn.dims;
@@ -167,12 +171,12 @@
     return p;
   }
 
-  // Every part on the same image: each prepares it its own way
+  
   async function runAll(rgba, w, h, weights = M.variant.weights) {
     const results = [];
     let ms = 0;
     for (let i = 0; i < M.parts.length; i++) {
-      if (!(weights[i] > 0)) continue;                  // parts not used by this variant are skipped
+      if (!(weights[i] > 0)) continue;                  
       const part = M.parts[i];
       const pre = FAFPre.preprocess(rgba, w, h, part.preprocess);
       const r = await runModel(part, pre.tensor);
@@ -185,8 +189,8 @@
     return { results, ms };
   }
 
-  // Single export: temperature on each fold's logits. Combination: weighted mean of the parts'
-  // probabilities, then the temperature on its log (fitted that way in combine_exports.py).
+  
+  
   function combine(results, T) {
     if (!M.meta.components) return ensembleProbs(results[0].logits, T);
     const K = results[0].logits[0].length, mix = new Array(K).fill(0);
@@ -204,9 +208,9 @@
   async function loadModel({ onnx, meta, selftest }, source) {
     setPill("busy", "Loading model…");
     const t0 = performance.now();
-    // Free the model that is loaded now (about 1 GB in memory, shared with the graphics card on most laptops)
-    // before starting another one; otherwise "Load another model" keeps both.
-    for (const old of M.parts) { try { await old.session.release(); } catch (e) { /* already released */ } }
+    
+    
+    for (const old of M.parts) { try { await old.session.release(); } catch (e) {  } }
     M.parts = [];
     const parts = partsOf(meta), backends = [];
     for (let i = 0; i < parts.length; i++) {
@@ -227,7 +231,7 @@
     if (M.check.maps && !M.check.maps.ok && M.backend.startsWith("WebGPU")) {
       console.warn("Maps from the graphics card are " + M.check.maps.why + ": restarting the model on the processor");
       progress(0.8, "The graphics card gave empty maps: restarting on the processor…");
-      for (const pt of M.parts) { try { await pt.session.release(); } catch (e) { /* already released */ } }
+      for (const pt of M.parts) { try { await pt.session.release(); } catch (e) {  } }
       for (let i = 0; i < M.parts.length; i++) M.parts[i].session = (await createSession(onnx[i], true)).session;
       M.backend = "WebAssembly (processor)";
       M.check = await runSelfTest();
@@ -244,8 +248,8 @@
     return source;
   }
 
-  // The probabilities can be right while a backend returns empty maps (seen with WebGPU in Edge): a map is
-  // usable when all its values are numbers and some of them survive the 8-bit storage (>= 1/255).
+  
+  
   function mapHealth(results) {
     for (const r of results) {
       let mx = 0;
@@ -268,9 +272,9 @@
       const g = c.getContext("2d", { willReadFrequently: true });
       g.drawImage(img, 0, 0);
       const data = g.getImageData(0, 0, c.width, c.height).data;
-      const { results, ms } = await runAll(data, c.width, c.height, M.parts.map(() => 1));   // every part once
+      const { results, ms } = await runAll(data, c.width, c.height, M.parts.map(() => 1));   
       const per = {};
-      for (const v of M.variants) {       // each variant from the same outputs, against its own expected values
+      for (const v of M.variants) {       
         const used = results.filter(r => v.weights[r.part] > 0).map(r => ({ ...r, weight: v.weights[r.part] }));
         const p = combine(used, 1);
         const exp = (M.selftest.variants && M.selftest.variants[v.id]) || M.selftest.expected_probs;
@@ -303,7 +307,7 @@
       const m = await FAFStore.loadModel();
       if (!m) return false;
       progress(0.1, "Opening the stored model…");
-      const bufs = Array.isArray(m.onnx) ? m.onnx : [m.onnx];      // older versions stored one file
+      const bufs = Array.isArray(m.onnx) ? m.onnx : [m.onnx];      
       await loadModel({ onnx: bufs.map(b => new Uint8Array(b)), meta: m.meta, selftest: m.selftest }, "stored");
       return true;
     } catch (e) { console.warn(e); return false; }
@@ -339,7 +343,7 @@
     }
   }
 
-  /* ------------------------------------------------------------------ images */
+  
   async function decode(file) {
     let bmp;
     try {
@@ -366,7 +370,7 @@
 
   const toBlob = (c, q = 0.9) => new Promise(r => c.toBlob(r, "image/jpeg", q));
 
-  // jet colour map
+  
   const JET = (() => {
     const lut = new Uint8ClampedArray(256 * 3);
     const cl = v => Math.max(0, Math.min(1, v));
@@ -379,8 +383,8 @@
     return lut;
   })();
 
-  // Map of gene k drawn over the image area (W x H). Each part's map is placed using where the image sits
-  // in that part's square frame, the parts are averaged with their weights, then scaled to [0, 255].
+  
+  
   function mapCanvas(rec, k, W, H) {
     const parts = rec.cams || [{ cam: rec.cam, camH: rec.camH, camW: rec.camW, frame: rec.frame, w: 1 }];
     const acc = new Float32Array(W * H);
@@ -414,9 +418,9 @@
     return c;
   }
 
-  /* ------------------------------------------------------------------ analysis */
-  const session = [];            // {key, name, status, recId, error, thumb}
-  let current = null;            // record shown
+  
+  const session = [];            
+  let current = null;            
   let running = false;
 
   function topK(p, k = 5) { return p.map((v, i) => [i, v]).sort((a, b) => b[1] - a[1]).slice(0, k); }
@@ -430,13 +434,13 @@
       const { results, ms } = await runAll(img.rgba, img.w, img.h);
       const T = M.variant.temperature ?? M.meta.temperature ?? 1;
       const probs = combine(results, T);
-      let otherScore = 0;                                   // centroid score (older models; kept for comparison)
+      let otherScore = 0;
       for (const r of results) {
         const maxSims = r.sims.map(s => Math.max(...s));
         otherScore += r.weight * (1 - maxSims.reduce((a, b) => a + b, 0) / maxSims.length);
       }
-      // kNN: similarities to the nearest training images, averaged over folds and parts (position by position).
-      // Stored whole, so the 'other gene' score can use any k chosen later.
+      
+      
       let knnTop = null;
       if (results.every(r => r.knn)) {
         const Kn = Math.min(...results.map(r => r.knn[0].length));
@@ -531,14 +535,14 @@
     else if (entry && entry.status === "error") toast(entry.error, 5000);
   });
 
-  /* ------------------------------------------------------------------ result view */
+  
   let selGene = null, dispBmp = null;
   const viewMode = () => Settings.get("viewMode", "overlay");
   const opacity = () => Settings.get("opacity", 45) / 100;
   const threshold = () => Settings.get("threshold", 0.5);
 
-  // 'Other gene' score as set in meta.json: kNN (1 - mean similarity to the k nearest training images)
-  // when the record has it, otherwise the centroid score
+  
+  
   const recVariant = rec => (rec.model && rec.model.variant) || null;
   function otherScoreOf(rec) {
     const og = ogFor(recVariant(rec));
@@ -550,7 +554,7 @@
   }
   function isOther(rec) {
     const og = M.meta && ogFor(recVariant(rec));
-    const usable = og && (og.method !== "knn" || rec.knnTop);   // a kNN threshold does not apply to older records
+    const usable = og && (og.method !== "knn" || rec.knnTop);   
     return !!(usable && og.enabled && og.threshold != null && otherScoreOf(rec) > og.threshold);
   }
 
@@ -607,10 +611,10 @@
   }
   window.addEventListener("resize", () => { if (!$("#stage").hidden) placeCaptions(); });
 
-  // one decimal when a whole percentage would look equal to the chosen level
+  
   const pctVs = (p, thr) => (thr > 0 && Math.round(p * 100) === Math.round(thr * 100)) ? pct(p, 1) : pct(p);
 
-  // Reference results: the test images (full model, as in this app) when the export has them, else validation
+  
   function expected(meta, variantId) {
     const v = variantById(variantId) || M.variant;
     const src = v && (v.test || v.validation) ? v : meta;
@@ -618,8 +622,8 @@
     return { coverage: (src.validation && src.validation.coverage) || [], label: "validation images", images: src.validation && src.validation.images, kind: "validation" };
   }
 
-  // Each confidence-level button also shows what that level gave on the reference images
-  // (share answered · right gene first), so levels can be compared before choosing one.
+  
+  
   function renderLevels(ref) {
     let shown = false;
     $$("#threshold button").forEach(b => {
@@ -680,7 +684,7 @@
     $("#autoNotes").innerHTML = notesFor(rec).map(([cls, t]) => `<li class="${cls}"><span>${t}</span></li>`).join("");
     $("#notesBlock").hidden = !$("#autoNotes").children.length;
 
-    // review
+    
     const rv = rec.review || {};
     $("#btnRight").setAttribute("aria-pressed", rv.status === "confirmed");
     $("#btnWrong").setAttribute("aria-pressed", rv.status === "corrected");
@@ -736,7 +740,7 @@
     renderResult(); renderSession(); historyDirty = true;
   });
 
-  // review (saved immediately)
+  
   async function saveReview(patch) {
     if (!current || !current.id) return;
     current.review = { ...(current.review || {}), ...patch, at: Date.now() };
@@ -779,7 +783,7 @@
     $("#hGene").innerHTML = `<option value="">Any suggested gene</option>` + order.map(i => `<option value="${i}">${esc(G[i])}</option>`).join("");
   }
 
-  /* ------------------------------------------------------------------ history */
+  
   let historyDirty = true, histCache = [];
   async function loadHistory() {
     if (historyDirty) { histCache = await FAFStore.list(); historyDirty = false; }
@@ -839,7 +843,7 @@
   }
   ["#hSearch", "#hReview", "#hDecision", "#hGene", "#hSort", "#hModel"].forEach(s => $(s).addEventListener("input", renderHistory));
 
-  // Which model made a record, and a select listing the models found in the history
+  
   const modelOf = r => (r.model && r.model.name) || "unknown model";
   function fillModelSelect(sel, all, allLabel, preferred) {
     const names = [...new Set(all.map(modelOf))].sort();
@@ -869,7 +873,7 @@
     showView("analyse");
     await showRecord(rec);
   });
-  // two-step delete without browser dialogs
+  
   function confirmInline(btn) {
     if (btn.dataset.armed) return true;
     btn.dataset.armed = "1"; btn.textContent = "Delete?"; btn.style.color = "var(--bad)";
@@ -938,7 +942,7 @@
     } catch (err) { toast("Could not restore: " + err.message, 5000); }
   });
 
-  /* ------------------------------------------------------------------ performance */
+  
   $("#pModel").addEventListener("input", () => renderPerformance());
   async function renderPerformance() {
     if (!M.meta) return;
@@ -1009,7 +1013,7 @@
       <div class="key"><span><i style="background:var(--accent)"></i>Right gene first</span><span><i style="background:var(--ok)"></i>Right gene in top 5</span><span><i style="background:var(--muted)"></i>Share of cases answered</span></div></div>`;
   }
 
-  /* ------------------------------------------------------------------ model page */
+  
   async function renderModelPage() {
     const m = M.meta;
     if (!m) return;
@@ -1083,7 +1087,7 @@
     renderModelPage();
   });
 
-  /* ------------------------------------------------------------------ navigation */
+  
   function showView(v) {
     if (v !== "load" && v !== "help" && v !== "about" && !M.parts.length) v = "load";
     $$("nav button").forEach(b => b.setAttribute("aria-selected", b.dataset.view === v));
@@ -1096,7 +1100,7 @@
   $$("nav button").forEach(b => b.addEventListener("click", () => showView(b.dataset.view)));
   $("#modelPill").addEventListener("click", () => showView(M.parts.length ? "model" : "load"));
 
-  // file inputs and drag & drop
+  
   $("#modelFolder").addEventListener("change", e => onModelFiles(e.target.files));
   for (const id of ["#pickImages", "#addImages"]) $(id).addEventListener("change", e => { addFiles(e.target.files); e.target.value = ""; });
 
@@ -1137,7 +1141,7 @@
     if (session.some(x => x.status === "queued" || x.status === "running")) { e.preventDefault(); e.returnValue = ""; }
   });
 
-  /* ------------------------------------------------------------------ start */
+  
   (async function start() {
     setupOrt();
     if (!(await FAFStore.available())) toast("This browser blocks local storage: results will not be kept. Avoid private windows.", 7000);

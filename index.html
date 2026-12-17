@@ -25,7 +25,6 @@
   <button class="pill" id="modelPill" data-goto="model"><span class="dot"></span><span id="modelPillText">No model loaded</span></button>
 </header>
 
-<!-- LOAD MODEL -->
 <section class="view" id="view-load" hidden>
   <div class="load-card">
     <h1>Load the model</h1>
@@ -42,7 +41,6 @@
   </div>
 </section>
 
-<!-- ANALYSE -->
 <section class="view" id="view-analyse" hidden>
   <div class="analyse">
     <aside class="session">
@@ -122,7 +120,6 @@
   </div>
 </section>
 
-<!-- HISTORY -->
 <section class="view page" id="view-history" hidden>
   <div class="page-head">
     <div><h1>History</h1><p class="lead">Every image analysed on this computer, with the model's answer and your review.</p></div>
@@ -150,7 +147,6 @@
   <div class="page-foot"><span id="hSummary"></span><button class="btn subtle danger" id="clearHistory">Delete all history</button></div>
 </section>
 
-<!-- PERFORMANCE -->
 <section class="view page" id="view-performance" hidden>
   <div class="page-head">
     <div><h1>Performance on your cases</h1><p class="lead">Computed from the images you reviewed, where the true gene is one of the 22. It grows as you review more cases.</p></div>
@@ -179,7 +175,6 @@
   </div>
 </section>
 
-<!-- MODEL -->
 <section class="view page" id="view-model" hidden>
   <div class="page-head">
     <div><h1>Model</h1><p class="lead" id="mLead"></p></div>
@@ -210,7 +205,6 @@
   </section>
 </section>
 
-<!-- HELP -->
 <section class="view page prose" id="view-help" hidden>
   <h1>How to use</h1>
   <ol>
@@ -230,7 +224,6 @@
   <p>Left and right arrows move between images of the session. Keys 1 to 5 show the map of that gene.</p>
 </section>
 
-<!-- ABOUT -->
 <section class="view page prose" id="view-about" hidden>
   <h1>About RetinoGene</h1>
   <p>RetinoGene is a research prototype that suggests the gene most likely to cause retinitis pigmentosa from a single fundus autofluorescence image, ranks the five most likely genes, refers uncertain cases and shows where in the image the model found its evidence.</p>
@@ -240,6 +233,8 @@
   <p>Rodríguez Carretero H, Machado J, Marta A, Pires D, Marques JP, Cunha A. <i>RetinoGene: Gene Prediction for Retinitis Pigmentosa Using Fundus Autofluorescence Images With Confidence-Based Referral.</i> Preprint, Zenodo, 2026. <a href="https://doi.org/10.5281/zenodo.25066980" target="_blank" rel="noopener">doi:10.5281/zenodo.25066980</a></p>
   <h2>Use</h2>
   <p>For research use only. Not a medical device: genetic testing remains the reference.</p>
+  <h2>License</h2>
+  <p>Copyright © 2026 Hugo Rodríguez Carretero. Free for non-commercial research use under the PolyForm Noncommercial License 1.0.0. If you use RetinoGene in your research, please cite the study above.</p>
 </section>
 
 <div class="toast" id="toast" role="status" aria-live="polite"></div>

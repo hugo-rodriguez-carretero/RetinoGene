@@ -1,10 +1,3 @@
-/*
- * Image preprocessing, identical to training (PIL + torchvision):
- *   optional PadToSquare (shrink so the longest side <= max_side, then pad with black),
- *   Resize((S, S)) with PIL's bilinear filter, ToTensor, Normalize.
- * The resize re-implements Pillow's Resample.c (8-bit fixed-point, horizontal then vertical pass),
- * so the model receives the same numbers in the browser as in Python.
- */
 (function () {
   "use strict";
   const PRECISION_BITS = 32 - 8 - 2;
@@ -16,7 +9,7 @@
     return x < 1 ? 1 - x : 0;
   }
 
-  // Pillow precompute_coeffs + normalize_coeffs_8bpc
+  
   function coeffs(inSize, outSize) {
     const scale = inSize / outSize;
     const filterscale = Math.max(scale, 1);
@@ -43,7 +36,7 @@
       bounds[xx * 2] = xmin;
       bounds[xx * 2 + 1] = xmax;
     }
-    const ki = new Float64Array(kk.length);   // integers, kept in doubles (exact up to 2^53)
+    const ki = new Float64Array(kk.length);   
     for (let i = 0; i < kk.length; i++) {
       ki[i] = kk[i] < 0 ? Math.trunc(-0.5 + kk[i] * ONE) : Math.trunc(0.5 + kk[i] * ONE);
     }
@@ -55,7 +48,7 @@
     return r < 0 ? 0 : r > 255 ? 255 : r;
   }
 
-  // src: Uint8 RGB interleaved (w*h*3)
+  
   function resizeH(src, w, h, outW) {
     const { bounds, k, ksize } = coeffs(w, outW);
     const out = new Uint8Array(outW * h * 3);
@@ -93,7 +86,7 @@
     return out;
   }
 
-  // PIL Image.resize((outW, outH), BILINEAR)
+  
   function resize(src, w, h, outW, outH) {
     let img = src, cw = w;
     if (outW !== w) { img = resizeH(img, w, h, outW); cw = outW; }
@@ -101,7 +94,7 @@
     return img;
   }
 
-  // Python's round(): halves go to the even neighbour
+  
   function roundHalfEven(x) {
     const f = Math.floor(x), d = x - f;
     if (d > 0.5) return f + 1;
@@ -109,7 +102,7 @@
     return f % 2 === 0 ? f : f + 1;
   }
 
-  // PadToSquare(max_side) from src/transforms.py
+  
   function padToSquare(src, w, h, maxSide) {
     if (maxSide && Math.max(w, h) > maxSide) {
       const scale = maxSide / Math.max(w, h);
@@ -135,11 +128,7 @@
     return out;
   }
 
-  /*
-   * rgba: ImageData.data of the original image (w x h).
-   * Returns the model input (Float32 CHW) and where the image sits inside the model's square frame
-   * (fractions 0..1), so maps can be drawn back onto the original image.
-   */
+  
   function preprocess(rgba, w, h, cfg) {
     const S = cfg.input_size;
     let rgb = rgbaToRgb(rgba, w * h);

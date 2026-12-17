@@ -1,6 +1,6 @@
 # RetinoGene (research prototype)
 
-Developed by Hugo Rodríguez Carretero.
+Designed and developed by Hugo Rodríguez Carretero ([ORCID 0009-0009-6914-9181](https://orcid.org/0009-0009-6914-9181)).
 
 A browser app that suggests the most likely of 22 retinitis pigmentosa genes from one fundus autofluorescence
 (FAF) image, shows the five most likely genes with their probabilities, refers low-confidence cases for
@@ -12,6 +12,10 @@ computer. Works in Chrome, Edge and Safari on Windows and macOS.
 > Research use only. Not a medical device. Genetic testing remains the reference.
 
 ## Using it
+
+The trained models are **not included**: they are derived from patient images and stay with the study's
+hospitals under their data terms. The research code that trains and exports them is in
+[rp-genotype-faf](https://github.com/hugo-rodriguez-carretero/rp-genotype-faf).
 
 1. Copy this folder and the model folder to the computer.
 2. Double-click `index.html`.
@@ -61,3 +65,21 @@ sbatch --export=ALL,RUN=<run name>,ARGS="--camera optos --keep_aspect --input_si
 ```
 
 This writes `exports/<run name>/` with the four model files.
+
+## Citation
+
+If you use RetinoGene in your research, please cite:
+
+Rodríguez Carretero H, Machado J, Marta A, Pires D, Marques JP, Cunha A. RetinoGene: Gene Prediction for
+Retinitis Pigmentosa Using Fundus Autofluorescence Images With Confidence-Based Referral. Zenodo. 2026.
+[doi:10.5281/zenodo.25066980](https://doi.org/10.5281/zenodo.25066980)
+
+## License
+
+Copyright (c) 2026 Hugo Rodríguez Carretero.
+
+Free for non-commercial research use under the [PolyForm Noncommercial License 1.0.0](LICENSE). Any commercial
+use requires the author's written permission. ONNX Runtime Web in `vendor/` is under its own MIT license
+(`vendor/LICENSE-onnxruntime.txt`).
+
+Research use only. Not a medical device: genetic testing remains the reference. Provided as is, without warranty.
